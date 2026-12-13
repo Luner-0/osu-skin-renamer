@@ -26,6 +26,12 @@ filters the list.
 
 - **Metadata:** *Edit metadata…* edits a skin's name and creator, and shows
   its ID and type. Like renames, the changes are pending until you save.
+- **Sprites:** press **Enter** (or right-click → *Edit sprites…*) to see every
+  file in the skin as a thumbnail grid. Drop an image onto a sprite to replace
+  it, drop files on the grid (or *Add files…*) to add them, ✕ to remove. ✎ (or
+  double-click) opens the file in your default image editor; each time you
+  save it there, the change shows up in the grid. **Save** (**Ctrl+S**) writes
+  it all to osu! in one go, after a backup.
 - **Save / undo:** renames are only written to osu! when you press **Save**
   (**Ctrl+S**), all at once with a single backup. Unsaved skins are shown
   in pink. **Undo** (**Ctrl+Z**) and **Redo** (**Ctrl+Y**) step through

@@ -171,6 +171,37 @@ pub fn write_edits(db_path: &Path, edits: &[(String, Edit)]) -> Result<(Vec<(Str
     Ok((db.apply(edits)?, backup))
 }
 
+// ---- lazer's file store: <osu>/files/a/ab/abcdef… named by SHA-256 ----
+
+pub fn blob_path(db: &Path, hash: &str) -> Option<PathBuf> {
+    let ok = hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+    ok.then(|| db.parent().unwrap_or(Path::new(".")).join("files").join(&hash[..1]).join(&hash[..2]).join(hash))
+}
+
+/// Writes bytes into the store (if not already there) and returns their hash.
+pub fn store_blob(db: &Path, bytes: &[u8]) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let hash: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let path = blob_path(db, &hash).expect("sha256 hex is a valid hash");
+    if !path.exists() {
+        fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        fs::write(&path, bytes).map_err(|e| format!("Writing {}: {e}", path.display()))?;
+    }
+    Ok(hash)
+}
+
+/// Backup, store the new blobs, then repoint the skin's files in one transaction.
+/// changes: (filename, Some(bytes) to replace/add | None to remove).
+pub fn write_files(db_path: &Path, id: &str, changes: Vec<(String, Option<Vec<u8>>)>) -> Result<(usize, PathBuf), String> {
+    let db = open_db(db_path)?;
+    let backup = make_backup(db_path)?;
+    let edits = changes
+        .into_iter()
+        .map(|(name, bytes)| Ok((name, bytes.map(|b| store_blob(db_path, &b)).transpose()?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok((db.set_files(id, &edits)?, backup))
+}
+
 // ---- CLI ----
 
 const USAGE: &str = "osu-skin-renamer — run without arguments for the GUI. Commands:
@@ -335,4 +366,43 @@ fn backup_stamp_roundtrip() {
     }
     assert_eq!(stamp(1_763_640_896_789), "2025-11-20T12-14-56-789Z");
     assert_eq!(parse_tsv("# c\nab\tNew \n\nx\t \nnotab"), vec![("ab".into(), "New".into())]);
+}
+
+/// Round-trips sprite edits on a COPY of a real client.realm:
+/// OSR_TEST_DB=path/to/copy.realm cargo test --release -- --ignored
+#[test]
+#[ignore]
+fn sprite_edit_roundtrip() {
+    let db_path = PathBuf::from(env::var("OSR_TEST_DB").expect("set OSR_TEST_DB to a copy of client.realm"));
+    assert_ne!(db_path.file_name().unwrap(), "client.realm", "use a copy, not the live db");
+    let id = {
+        let db = Db::open(&db_path).unwrap();
+        let skins = db.skins().unwrap();
+        skins.into_iter().find(|s| !db.files(&s.id).unwrap().is_empty()).expect("a skin with files").id
+    };
+    let before = Db::open(&db_path).unwrap().files(&id).unwrap();
+    let (first, _) = before[0].clone();
+    let changes = vec![
+        (first.to_uppercase(), Some(b"replaced".to_vec())), // case-insensitive match → replace
+        ("zz-new.png".into(), Some(b"added".to_vec())),
+    ];
+    let h = |b: &[u8]| store_blob(&db_path, b).unwrap();
+    Db::open(&db_path).unwrap().set_files(&id, &changes.iter().map(|(n, b)| (n.clone(), b.as_deref().map(h))).collect::<Vec<_>>()).unwrap();
+    let after = Db::open(&db_path).unwrap().files(&id).unwrap();
+    assert_eq!(after.len(), before.len() + 1);
+    assert!(after.contains(&(first.clone(), h(b"replaced"))));
+    assert!(after.contains(&("zz-new.png".into(), h(b"added"))));
+    Db::open(&db_path).unwrap().set_files(&id, &[("zz-new.png".into(), None)]).unwrap();
+    assert_eq!(Db::open(&db_path).unwrap().files(&id).unwrap().len(), before.len());
+}
+
+#[test]
+fn blob_store() {
+    let dir = env::temp_dir().join(format!("osr-blob-test-{}", std::process::id()));
+    let db = dir.join("client.realm");
+    let h = store_blob(&db, b"abc").unwrap();
+    assert_eq!(h, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert_eq!(fs::read(dir.join("files/b/ba").join(&h)).unwrap(), b"abc");
+    assert!(blob_path(&db, "../../evil").is_none());
+    let _ = fs::remove_dir_all(dir);
 }
