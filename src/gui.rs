@@ -3,7 +3,8 @@
 //! through `__reply(id, ok, value)`.
 
 use crate::realm::Edit;
-use crate::{config_dir, open_db, resolve_db, write_edits};
+use crate::{blob_path, config_dir, open_db, resolve_db, write_edits, write_files};
+use base64::Engine;
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::fs;
@@ -77,8 +78,114 @@ fn handle(cmd: &str, args: &Value, window: &Window) -> Result<Value, String> {
             let (_, name) = done.into_iter().next().ok_or(format!("No skin with ID {id}"))?;
             Ok(json!({"name": name, "backup": backup}))
         }
+        // ---- sprite editor ----
+        "files" => {
+            let files = open_db(&db())?.files(str_arg(args, 0)?)?;
+            Ok(files.iter().map(|(name, hash)| json!({"name": name, "hash": hash})).collect())
+        }
+        // args: id, [{name, data: base64 | null}] — null removes the file.
+        "saveFiles" => {
+            let changes = args[1]
+                .as_array()
+                .ok_or("bad saveFiles request")?
+                .iter()
+                .map(|c| {
+                    let name = c["name"].as_str().ok_or("bad file name")?.to_string();
+                    Ok((name, c["data"].as_str().map(b64_decode).transpose()?))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let (n, backup) = write_files(&db(), str_arg(args, 0)?, changes)?;
+            Ok(json!({"changed": n, "backup": backup}))
+        }
+        // args: skin id, filename, hash, staged base64 or null. Copies the file
+        // to an edit folder and opens it in the default app; the page then
+        // polls readIfChanged to pick up every save.
+        "openExternal" => {
+            let name = str_arg(args, 1)?;
+            if name.split(['/', '\\']).any(|p| p.is_empty() || p == "..") {
+                return Err(format!("Can't open \"{name}\" outside the edit folder"));
+            }
+            let bytes = match args[3].as_str() {
+                Some(b64) => b64_decode(b64)?,
+                None => {
+                    let src = blob_path(&db(), str_arg(args, 2)?).ok_or("bad hash")?;
+                    fs::read(&src).map_err(|e| format!("Reading {}: {e}", src.display()))?
+                }
+            };
+            // Rebuild skin subfolders ("taiko/x.png") with native separators for explorer.
+            let path = name.split(['/', '\\']).fold(edit_dir().join(str_arg(args, 0)?), |p, part| p.join(part));
+            fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+            fs::write(&path, bytes).map_err(|e| e.to_string())?;
+            open_in_default_app(&path)?;
+            Ok(json!({"path": path, "mtime": mtime_ms(&path)}))
+        }
+        // args: path, last mtime. Returns {mtime, data} once the file has
+        // changed and sat still for a moment (editors may write in chunks).
+        "readIfChanged" => {
+            let path = std::path::PathBuf::from(str_arg(args, 0)?);
+            if !path.starts_with(edit_dir()) {
+                return Err("not an edit file".into());
+            }
+            let (m, since) = (mtime_ms(&path), args[1].as_i64().unwrap_or(0));
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+            if m <= since || now - m < 400 {
+                return Ok(Value::Null);
+            }
+            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+            Ok(json!({"mtime": m, "data": base64::engine::general_purpose::STANDARD.encode(bytes)}))
+        }
         _ => Err(format!("unknown command {cmd}")),
     }
+}
+
+fn str_arg(args: &Value, i: usize) -> Result<&str, String> {
+    args[i].as_str().ok_or_else(|| format!("missing argument {i}"))
+}
+
+fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
+    base64::engine::general_purpose::STANDARD.decode(s).map_err(|e| e.to_string())
+}
+
+fn edit_dir() -> std::path::PathBuf {
+    config_dir().join("edit")
+}
+
+fn mtime_ms(p: &std::path::Path) -> i64 {
+    fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+fn open_in_default_app(path: &std::path::Path) -> Result<(), String> {
+    let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
+    std::process::Command::new(opener).arg(path).spawn().map(drop).map_err(|e| format!("Couldn't open {}: {e}", path.display()))
+}
+
+/// app://localhost/file/<hash>/<name> serves a skin file from lazer's store
+/// (for thumbnails); everything else is the page.
+fn serve(path: &str) -> Response<Cow<'static, [u8]>> {
+    let file = path.strip_prefix("/file/").and_then(|rest| {
+        let (hash, name) = rest.split_once('/')?;
+        let bytes = fs::read(blob_path(&resolve_db(osu_folder().as_deref()), hash)?).ok()?;
+        let ext = name.rsplit('.').next()?.to_ascii_lowercase();
+        let ty = match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "wav" => "audio/wav",
+            "ogg" => "audio/ogg",
+            "mp3" => "audio/mpeg",
+            _ => "application/octet-stream",
+        };
+        Some((bytes, ty))
+    });
+    let (body, ty) = match file {
+        Some((b, ty)) => (Cow::Owned(b), ty),
+        None => (Cow::Borrowed(INDEX.as_bytes()), "text/html; charset=utf-8"),
+    };
+    Response::builder().header("Content-Type", ty).body(body).unwrap()
 }
 
 pub fn run() {
@@ -93,12 +200,7 @@ pub fn run() {
     // Keeps localStorage (tags) in our config dir instead of next to the exe.
     let mut ctx = WebContext::new(Some(config_dir().join("webview")));
     let builder = WebViewBuilder::new_with_web_context(&mut ctx)
-        .with_custom_protocol("app".into(), |_, _| {
-            Response::builder()
-                .header("Content-Type", "text/html; charset=utf-8")
-                .body(Cow::Borrowed(INDEX.as_bytes()))
-                .unwrap()
-        })
+        .with_custom_protocol("app".into(), |_, req| serve(req.uri().path()))
         .with_url("app://localhost/")
         .with_background_color((0x0f, 0x10, 0x12, 0xff))
         .with_ipc_handler(move |req| {

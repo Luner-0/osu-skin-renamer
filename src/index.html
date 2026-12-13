@@ -286,6 +286,46 @@
     #meta dt { color: var(--faint); }
     #meta dd { color: var(--muted); font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 11.5px; user-select: text; overflow-wrap: anywhere; }
     #meta .buttons { display: flex; flex-direction: row-reverse; gap: 8px; }
+
+    /* ---- Sprite editor ---- */
+    #sprites {
+      margin: auto; width: calc(100vw - 48px); height: calc(100vh - 48px); max-width: none; max-height: none;
+      color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 12px;
+      box-shadow: 0 24px 60px rgba(0,0,0,.4);
+    }
+    #sprites[open] { display: flex; flex-direction: column; }
+    #sprites::backdrop { background: rgba(0,0,0,.45); }
+    .sp-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--border); }
+    .sp-head h2 { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: 8px; }
+    #sp-filter { width: 220px; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); color: var(--text); font: inherit; outline: none; user-select: text; }
+    #sp-filter:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+    #sp-grid {
+      flex: 1; overflow-y: auto; padding: 12px; display: grid; gap: 10px; align-content: start;
+      grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+    }
+    #sp-grid.drop { box-shadow: inset 0 0 0 2px var(--accent); }
+    .sp-tile { position: relative; border: 1px solid var(--border); border-radius: 8px; background: var(--raised); overflow: hidden; }
+    .sp-tile.drop { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+    .sp-tile.dirty { border-color: var(--accent); }
+    .sp-tile.gone { opacity: .4; }
+    .sp-tile.gone .sp-name { text-decoration: line-through; }
+    .sp-thumb {
+      height: 96px; display: grid; place-items: center; color: var(--faint); font-size: 12px; font-weight: 600; text-transform: uppercase;
+      background: repeating-conic-gradient(var(--hover) 0 25%, var(--bg) 0 50%) 0 0 / 14px 14px;
+    }
+    .sp-thumb img { max-width: 100%; max-height: 96px; object-fit: contain; }
+    .sp-name { padding: 5px 8px 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sp-info { padding: 0 8px 6px; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+    .sp-tile.dirty .sp-name::before { content: "● "; color: var(--accent); }
+    .sp-acts { position: absolute; top: 4px; right: 4px; display: flex; gap: 2px; opacity: 0; }
+    .sp-tile:hover .sp-acts, .sp-acts:focus-within { opacity: 1; }
+    .sp-acts button { width: 26px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 5px; background: var(--raised); color: var(--muted); cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+    .sp-acts button:hover { color: var(--text); background: var(--hover); }
+    .sp-acts button.del:hover { color: var(--danger); }
+    .sp-acts svg { width: 13px; height: 13px; }
+    .sp-foot { padding: 6px 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sp-foot.error { color: var(--danger); }
+    .sp-foot.ok { color: var(--ok); }
   </style>
 </head>
 <body>
@@ -321,9 +361,22 @@
       </section>
     </aside>
   </main>
-  <footer><div id="status">Double-click or F2 to rename · right-click for more · Del deletes</div><div id="count"></div></footer>
+  <footer><div id="status">Double-click or F2 to rename · Enter edits sprites · right-click for more · Del deletes</div><div id="count"></div></footer>
 
-  <div id="menu" hidden><div data-act="rename">Rename</div><div data-act="meta">Edit metadata…</div><hr /><div data-act="delete">Delete</div></div>
+  <div id="menu" hidden><div data-act="rename">Rename</div><div data-act="meta">Edit metadata…</div><div data-act="sprites">Edit sprites…</div><hr /><div data-act="delete">Delete</div></div>
+  <dialog id="sprites">
+    <div class="sp-head">
+      <h2 id="sp-title"></h2>
+      <input id="sp-filter" placeholder="Filter files (e.g. hit, @2x, .wav)" spellcheck="false" />
+      <div class="spacer"></div>
+      <button id="sp-add" class="btn" title="Add files to the skin (or drop them on the grid)">Add files…</button>
+      <button id="sp-save" class="btn primary" title="Write sprite changes to osu! (Ctrl+S)" disabled>Save</button>
+      <button id="sp-close" class="btn icon" title="Close (Esc)"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <div id="sp-grid"></div>
+    <div id="sp-status" class="sp-foot"></div>
+    <input id="sp-file" type="file" multiple hidden />
+  </dialog>
   <dialog id="meta">
     <form method="dialog">
       <h2>Skin metadata</h2>
@@ -383,7 +436,7 @@
 
     // Window close button (sent by gui.rs): ask first if renames are unsaved.
     window.__tryClose = () => {
-      if (!dirtySkins().length || confirm("You have unsaved renames. Close anyway and lose them?"))
+      if ((!dirtySkins().length && !spStaged.size) || confirm("You have unsaved changes. Close anyway and lose them?"))
         window.ipc.postMessage(JSON.stringify({ cmd: "quit" }));
     };
 
@@ -469,6 +522,8 @@
             startEdit(row, s);
           } else if (action === "meta") {
             editMetadata(s);
+          } else if (action === "sprites") {
+            openSprites(s);
           } else if (action === "delete") {
             await deleteSkin(s);
           }
@@ -761,6 +816,240 @@
       }
     }
 
+    // ---- Sprite editor (Enter or right-click → Edit sprites…) ----
+    // Changes are staged and written on Save. spStaged: lowercased filename →
+    // {name, data: base64 | null (= remove), url}. spWatch: files opened in an
+    // external editor, polled so every save there shows up here.
+    const $ = (id) => document.getElementById(id);
+    const spEl = $("sprites"), spGrid = $("sp-grid"), spFilter = $("sp-filter"), spFile = $("sp-file");
+    const SP_HINT = "Drop an image on a sprite to replace it · drop files on the grid to add · ✎ opens it in your editor and picks up every save";
+    const IMG = /\.(png|jpe?g|gif)$/i;
+    const lc = (n) => n.toLowerCase();
+    const mime = (n) => (/\.png$/i.test(n) ? "image/png" : /\.jpe?g$/i.test(n) ? "image/jpeg" : /\.gif$/i.test(n) ? "image/gif" : "application/octet-stream");
+    let spSkin = null, spFiles = [], spStaged = new Map(), spWatch = new Map(), spTimer = null, spPick = null;
+
+    function spStatus(msg, cls = "") {
+      $("sp-status").textContent = msg;
+      $("sp-status").className = "sp-foot " + cls;
+    }
+
+    async function openSprites(skin) {
+      if (editing) return;
+      editing = true;
+      spSkin = skin;
+      spFiles = [];
+      spStaged = new Map();
+      spWatch = new Map();
+      spFilter.value = "";
+      $("sp-title").textContent = skin.name;
+      spRender();
+      spEl.showModal();
+      spStatus("Loading files…");
+      try {
+        spFiles = await call("files", skin.id);
+        spRender();
+        spStatus(SP_HINT);
+      } catch (e) {
+        spStatus(errMsg(e), "error");
+      }
+      spTimer = setInterval(spPoll, 1000);
+    }
+
+    // Saved files plus staged additions, in natural order (default-2 before default-10).
+    function spEntries() {
+      const m = new Map(spFiles.map((f) => [lc(f.name), f]));
+      for (const [k, s] of spStaged) if (!m.has(k)) m.set(k, { name: s.name, hash: "" });
+      return [...m.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+    }
+
+    const ICON = {
+      edit: '<svg viewBox="0 0 24 24"><path d="M17 3a2.8 2.8 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5z"/></svg>',
+      replace: '<svg viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>',
+      del: '<svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+      restore: '<svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>',
+    };
+
+    function spRender() {
+      const q = lc(spFilter.value.trim());
+      spGrid.innerHTML = "";
+      for (const f of spEntries().filter((f) => lc(f.name).includes(q))) {
+        const st = spStaged.get(lc(f.name));
+        const tile = document.createElement("div");
+        tile.className = "sp-tile" + (st ? (st.data === null ? " gone" : " dirty") : "");
+        tile.title = f.name;
+        const thumb = document.createElement("div");
+        thumb.className = "sp-thumb";
+        const info = document.createElement("div");
+        info.className = "sp-info";
+        info.textContent = " ";
+        const src = st && st.data ? st.url : f.hash ? `/file/${f.hash}/${encodeURIComponent(f.name)}` : "";
+        if (IMG.test(f.name) && src) {
+          const img = new Image();
+          img.loading = "lazy";
+          img.src = src;
+          img.onload = () => (info.textContent = `${img.naturalWidth} × ${img.naturalHeight}`);
+          thumb.append(img);
+        } else {
+          thumb.textContent = f.name.includes(".") ? f.name.split(".").pop() : "file";
+        }
+        const name = document.createElement("div");
+        name.className = "sp-name";
+        name.textContent = f.name;
+        const acts = document.createElement("div");
+        acts.className = "sp-acts";
+        const btn = (icon, title, fn, cls = "") => {
+          const b = document.createElement("button");
+          b.innerHTML = ICON[icon];
+          b.title = title;
+          b.className = cls;
+          b.onclick = fn;
+          acts.append(b);
+        };
+        if (st && st.data === null) {
+          btn("restore", "Keep this file", () => spUnstage(f.name));
+        } else {
+          btn("edit", "Open in your image editor — saves there show up here", () => spEdit(f));
+          btn("replace", "Replace with a file…", () => { spPick = f.name; spFile.multiple = false; spFile.click(); });
+          btn("del", st && !f.hash ? "Don't add this file" : "Remove from skin", () => spRemove(f), "del");
+        }
+        tile.addEventListener("dragover", (e) => {
+          if (!e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          tile.classList.add("drop");
+        });
+        tile.addEventListener("dragleave", () => tile.classList.remove("drop"));
+        tile.addEventListener("drop", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          tile.classList.remove("drop");
+          if (e.dataTransfer.files[0]) spStageFile(f.name, e.dataTransfer.files[0]);
+        });
+        tile.addEventListener("dblclick", () => spEdit(f));
+        tile.append(thumb, name, info, acts);
+        spGrid.append(tile);
+      }
+      if (!spGrid.children.length) spGrid.innerHTML = `<div class="empty">${spFiles.length ? "No files match." : ""}</div>`;
+      const n = spStaged.size;
+      $("sp-save").disabled = !n;
+      $("sp-save").textContent = n ? `Save ${n}` : "Save";
+    }
+
+    function spStage(name, data, url) {
+      spStaged.set(lc(name), { name, data, url });
+      spRender();
+    }
+
+    function spUnstage(name) {
+      spStaged.delete(lc(name));
+      spRender();
+    }
+
+    // Removing a file that was only staged for adding just drops it.
+    function spRemove(f) {
+      if (!f.hash) return spUnstage(f.name);
+      spWatch.delete(lc(f.name));
+      spStage(f.name, null, "");
+    }
+
+    const readFile = (file) =>
+      new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+        r.readAsDataURL(file);
+      });
+
+    // Stages `file`'s bytes under `name` (the sprite it replaces, or its own name when added).
+    async function spStageFile(name, file) {
+      try {
+        const url = await readFile(file);
+        const data = url.slice(url.indexOf(",") + 1);
+        spStage(name, data, `data:${mime(name)};base64,${data}`);
+        spStatus(`${name} ← ${file.name} — unsaved, press Save (Ctrl+S)`);
+      } catch (e) {
+        spStatus(`Couldn't read ${file.name}: ${e.message}`, "error");
+      }
+    }
+
+    async function spEdit(f) {
+      const st = spStaged.get(lc(f.name));
+      try {
+        const r = await call("openExternal", spSkin.id, f.name, f.hash, st && st.data ? st.data : null);
+        spWatch.set(lc(f.name), { name: f.name, path: r.path, mtime: r.mtime });
+        spStatus(`Opened ${f.name} — save it in your editor and it updates here.`);
+      } catch (e) {
+        spStatus(errMsg(e), "error");
+      }
+    }
+
+    let spPolling = false;
+    async function spPoll() {
+      if (spPolling || !spWatch.size) return;
+      spPolling = true;
+      for (const w of [...spWatch.values()]) {
+        try {
+          const r = await call("readIfChanged", w.path, w.mtime);
+          if (!r) continue;
+          w.mtime = r.mtime;
+          spStage(w.name, r.data, `data:${mime(w.name)};base64,${r.data}`);
+          spStatus(`Picked up your edit of ${w.name} — press Save (Ctrl+S) to write it to osu!`);
+        } catch {}
+      }
+      spPolling = false;
+    }
+
+    async function spSave() {
+      if (!spStaged.size) return;
+      spStatus("Saving…");
+      try {
+        const res = await call("saveFiles", spSkin.id, [...spStaged.values()].map((s) => ({ name: s.name, data: s.data })));
+        spStaged = new Map();
+        spFiles = await call("files", spSkin.id);
+        spRender();
+        spStatus(`Saved ${res.changed} file(s).  (backup: ${res.backup})`, "ok");
+      } catch (e) {
+        spStatus(errMsg(e), "error");
+      }
+    }
+
+    function spClose() {
+      if (spStaged.size && !confirm(`Discard ${spStaged.size} unsaved sprite change(s)?`)) return;
+      clearInterval(spTimer);
+      spStaged = new Map();
+      spWatch = new Map();
+      spEl.close();
+    }
+
+    spEl.addEventListener("cancel", (e) => { e.preventDefault(); spClose(); });
+    spEl.addEventListener("close", () => { editing = false; listEl.focus(); });
+    spEl.addEventListener("keydown", (e) => {
+      if (e.ctrlKey && lc(e.key) === "s") { e.preventDefault(); spSave(); }
+    });
+    spFilter.addEventListener("input", spRender);
+    $("sp-close").addEventListener("click", spClose);
+    $("sp-save").addEventListener("click", spSave);
+    $("sp-add").addEventListener("click", () => { spPick = null; spFile.multiple = true; spFile.click(); });
+    spFile.addEventListener("change", () => {
+      for (const file of spFile.files) spStageFile(spPick || file.name, file);
+      spFile.value = "";
+    });
+    // Files dropped on the grid (not on a tile) are added under their own names.
+    spGrid.addEventListener("dragover", (e) => {
+      if (!e.dataTransfer.types.includes("Files")) return;
+      e.preventDefault();
+      spGrid.classList.add("drop");
+    });
+    spGrid.addEventListener("dragleave", (e) => { if (e.target === spGrid) spGrid.classList.remove("drop"); });
+    spGrid.addEventListener("drop", (e) => {
+      e.preventDefault();
+      spGrid.classList.remove("drop");
+      for (const file of e.dataTransfer.files) spStageFile(file.name, file);
+    });
+    // Dropping a file anywhere else must not navigate the webview away.
+    addEventListener("dragover", (e) => e.preventDefault());
+    addEventListener("drop", (e) => e.preventDefault());
+
     const folderBtn = document.getElementById("folder");
 
     async function refresh(skipConfirm = false) {
@@ -776,7 +1065,7 @@
         allSkins = (await window.skins.list()).map((s) => ({ ...s, saved: s.name, savedCreator: s.creator }));
         folderBtn.classList.remove("attention");
         render();
-        setStatus("Double-click or F2 to rename · right-click for more · Del deletes");
+        setStatus("Double-click or F2 to rename · Enter edits sprites · right-click for more · Del deletes");
       } catch (e) {
         allSkins = [];
         render();
@@ -814,6 +1103,10 @@
         const row = [...listEl.children].find((r) => r.dataset && r.dataset.id === selectedId);
         const skin = allSkins.find((s) => s.id === selectedId);
         if (row && skin) startEdit(row, skin);
+        e.preventDefault();
+      } else if (e.key === "Enter" && selectedId && document.activeElement.tagName !== "INPUT") {
+        const skin = allSkins.find((s) => s.id === selectedId);
+        if (skin) openSprites(skin);
         e.preventDefault();
       } else if (e.key === "Delete" && selectedId && document.activeElement.tagName !== "INPUT") {
         const skin = allSkins.find((s) => s.id === selectedId);

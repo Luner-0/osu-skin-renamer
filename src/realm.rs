@@ -15,6 +15,7 @@ struct Value {
 const TYPE_NULL: i32 = 0;
 const TYPE_BOOL: i32 = 2;
 const TYPE_STRING: i32 = 3;
+const TYPE_LINK: i32 = 10;
 const TYPE_UUID: i32 = 11;
 
 #[repr(C)]
@@ -37,6 +38,12 @@ struct PropertyInfo {
     link_origin_property_name: *const c_char,
     key: i64,
     flags: i32,
+}
+
+#[repr(C)]
+struct Link {
+    table: u32,
+    target: i64,
 }
 
 #[repr(C)]
@@ -77,6 +84,14 @@ extern "C" {
     fn realm_results_get_object(res: Ptr, i: usize) -> Ptr;
     fn realm_get_value(obj: Ptr, prop: i64, out: *mut Value) -> bool;
     fn realm_set_value(obj: Ptr, prop: i64, v: Value, is_default: bool) -> bool;
+    fn realm_get_linked_object(obj: Ptr, prop: i64) -> Ptr;
+    fn realm_object_as_link(obj: Ptr) -> Link;
+    fn realm_object_get_or_create_with_primary_key(r: Ptr, class: u32, pk: Value, did_create: *mut bool) -> Ptr;
+    fn realm_get_list(obj: Ptr, prop: i64) -> Ptr;
+    fn realm_list_size(list: Ptr, out: *mut usize) -> bool;
+    fn realm_list_get_linked_object(list: Ptr, i: usize) -> Ptr;
+    fn realm_list_insert_embedded(list: Ptr, i: usize) -> Ptr;
+    fn realm_list_erase(list: Ptr, i: usize) -> bool;
 }
 
 /// Owned realm handle, released on drop.
@@ -109,6 +124,33 @@ fn handle(p: Ptr) -> Result<Handle, String> {
 
 fn cstr(s: &str) -> CString {
     CString::new(s).expect("no NUL in literal")
+}
+
+fn string_value(s: &str) -> Value {
+    Value { data: [s.as_ptr() as u64, s.len() as u64], ty: TYPE_STRING }
+}
+
+fn class_key(realm: Ptr, name: &str) -> Result<u32, String> {
+    let mut found = false;
+    let mut ci: ClassInfo = unsafe { std::mem::zeroed() };
+    check(unsafe { realm_find_class(realm, cstr(name).as_ptr(), &mut found, &mut ci) })?;
+    if found { Ok(ci.key) } else { Err(format!("No {name} table in this database — is it an osu!lazer client.realm?")) }
+}
+
+fn prop_key(realm: Ptr, class: u32, class_name: &str, name: &str) -> Result<i64, String> {
+    let mut found = false;
+    let mut pi: PropertyInfo = unsafe { std::mem::zeroed() };
+    check(unsafe { realm_find_property(realm, class, cstr(name).as_ptr(), &mut found, &mut pi) })?;
+    if found { Ok(pi.key) } else { Err(format!("{class_name} has no {name} property")) }
+}
+
+/// Keys for a skin's files: Skin.Files -> RealmNamedFileUsage {Filename, File -> File {Hash}}.
+struct FileKeys {
+    files: i64,
+    filename: i64,
+    file: i64,
+    file_class: u32,
+    hash: i64,
 }
 
 pub struct Skin {
@@ -159,20 +201,10 @@ impl Db {
                     format!("Failed to open realm: {e}")
                 }
             })?;
-            let mut found = false;
-            let mut ci: ClassInfo = std::mem::zeroed();
-            check(realm_find_class(realm.0, cstr("Skin").as_ptr(), &mut found, &mut ci))?;
-            if !found {
-                return Err("No Skin table in this database — is it an osu!lazer client.realm?".into());
-            }
-            let prop = |name: &str| -> Result<i64, String> {
-                let mut found = false;
-                let mut pi: PropertyInfo = std::mem::zeroed();
-                check(realm_find_property(realm.0, ci.key, cstr(name).as_ptr(), &mut found, &mut pi))?;
-                if found { Ok(pi.key) } else { Err(format!("Skin has no {name} property")) }
-            };
+            let class = class_key(realm.0, "Skin")?;
+            let prop = |name: &str| prop_key(realm.0, class, "Skin", name);
             Ok(Db {
-                class: ci.key,
+                class,
                 id: prop("ID")?,
                 name: prop("Name")?,
                 creator: prop("Creator")?,
@@ -218,6 +250,99 @@ impl Db {
         Ok(uuid_string(&unsafe { std::mem::transmute::<[u64; 2], [u8; 16]>(v.data) }))
     }
 
+    fn find(&self, id: &str) -> Result<Handle, String> {
+        for o in self.objects()? {
+            if self.get_id(&o)?.eq_ignore_ascii_case(id) {
+                return Ok(o);
+            }
+        }
+        Err(format!("No skin with ID {id}"))
+    }
+
+    fn file_keys(&self) -> Result<FileKeys, String> {
+        let r = self.realm.0;
+        let usage = class_key(r, "RealmNamedFileUsage")?;
+        let file_class = class_key(r, "File")?; // RealmFile is [MapTo("File")]
+        Ok(FileKeys {
+            files: prop_key(r, self.class, "Skin", "Files")?,
+            filename: prop_key(r, usage, "RealmNamedFileUsage", "Filename")?,
+            file: prop_key(r, usage, "RealmNamedFileUsage", "File")?,
+            file_class,
+            hash: prop_key(r, file_class, "File", "Hash")?,
+        })
+    }
+
+    /// (usage object, filename, hash) for every entry of a Skin.Files list.
+    fn usages(&self, list: &Handle, k: &FileKeys) -> Result<Vec<(Handle, String, String)>, String> {
+        let mut n = 0;
+        check(unsafe { realm_list_size(list.0, &mut n) })?;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let u = handle(unsafe { realm_list_get_linked_object(list.0, i) })?;
+            let name = self.get_string(&u, k.filename)?;
+            let f = unsafe { realm_get_linked_object(u.0, k.file) };
+            let hash = if f.is_null() { String::new() } else { self.get_string(&Handle(f), k.hash)? };
+            out.push((u, name, hash));
+        }
+        Ok(out)
+    }
+
+    /// (filename, SHA-256 hash) of every file in a skin, sorted by filename.
+    pub fn files(&self, id: &str) -> Result<Vec<(String, String)>, String> {
+        let k = self.file_keys()?;
+        let list = handle(unsafe { realm_get_list(self.find(id)?.0, k.files) })?;
+        let mut v: Vec<_> = self.usages(&list, &k)?.into_iter().map(|(_, n, h)| (n, h)).collect();
+        v.sort_by_key(|(n, _)| n.to_lowercase());
+        Ok(v)
+    }
+
+    /// Points each filename at a stored blob (Some(hash): replace, or add if
+    /// missing) or removes it (None), in one transaction. The blobs must
+    /// already be in files/. Filenames match case-insensitively, like lazer's
+    /// lookups. Returns how many entries changed.
+    pub fn set_files(&self, id: &str, changes: &[(String, Option<String>)]) -> Result<usize, String> {
+        let k = self.file_keys()?;
+        let skin = self.find(id)?;
+        check(unsafe { realm_begin_write(self.realm.0) })?;
+        let result = (|| {
+            let list = handle(unsafe { realm_get_list(skin.0, k.files) })?;
+            let mut done = 0;
+            for (name, hash) in changes {
+                let at = self.usages(&list, &k)?.iter().position(|(_, n, _)| n.eq_ignore_ascii_case(name));
+                match (hash, at) {
+                    (None, None) => continue,
+                    (None, Some(i)) => check(unsafe { realm_list_erase(list.0, i) })?,
+                    (Some(hash), at) => {
+                        let mut created = false;
+                        let f = handle(unsafe {
+                            realm_object_get_or_create_with_primary_key(self.realm.0, k.file_class, string_value(hash), &mut created)
+                        })?;
+                        let usage = match at {
+                            Some(i) => handle(unsafe { realm_list_get_linked_object(list.0, i) })?,
+                            None => {
+                                let mut n = 0;
+                                check(unsafe { realm_list_size(list.0, &mut n) })?;
+                                let u = handle(unsafe { realm_list_insert_embedded(list.0, n) })?;
+                                check(unsafe { realm_set_value(u.0, k.filename, string_value(name), false) })?;
+                                u
+                            }
+                        };
+                        let link = unsafe { realm_object_as_link(f.0) };
+                        let v = Value { data: [link.table as u64, link.target as u64], ty: TYPE_LINK };
+                        check(unsafe { realm_set_value(usage.0, k.file, v, false) })?;
+                    }
+                }
+                done += 1;
+            }
+            check(unsafe { realm_commit(self.realm.0) })?;
+            Ok(done)
+        })();
+        if result.is_err() {
+            unsafe { realm_rollback(self.realm.0) };
+        }
+        result
+    }
+
     pub fn skins(&self) -> Result<Vec<Skin>, String> {
         self.objects()?
             .iter()
@@ -243,10 +368,7 @@ impl Db {
                 let id = self.get_id(o)?;
                 let Some((_, edit)) = edits.iter().find(|(e, _)| e.eq_ignore_ascii_case(&id)) else { continue };
                 let old = self.get_string(o, self.name)?;
-                let set = |prop, s: &String| {
-                    let v = Value { data: [s.as_ptr() as u64, s.len() as u64], ty: TYPE_STRING };
-                    check(unsafe { realm_set_value(o.0, prop, v, false) })
-                };
+                let set = |prop, s: &String| check(unsafe { realm_set_value(o.0, prop, string_value(s), false) });
                 match edit {
                     Edit::Update { name, creator } => {
                         if let Some(n) = name {
