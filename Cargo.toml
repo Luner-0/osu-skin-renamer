@@ -1,6 +1,6 @@
 [package]
 name = "osu-skin-renamer"
-version = "2.2.0"
+version = "2.2.1"
 edition = "2021"
 description = "List and bulk-rename osu!lazer skins directly in the client.realm database"
 
