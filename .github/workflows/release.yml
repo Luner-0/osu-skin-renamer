@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+env:
+  # realm-core v20.1.2 = the core inside osu!lazer's Realm .NET 20.1.0.
+  REALM_TAG: v20.1.2
+
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -31,9 +35,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      # realm-core v20.1.2 = the core inside osu!lazer's Realm .NET 20.1.0.
       - run: |
-          git clone --depth 1 --branch v20.1.2 https://github.com/realm/realm-core.git vendor/realm-core
+          git clone --depth 1 --branch "$REALM_TAG" https://github.com/realm/realm-core.git vendor/realm-core
           git -C vendor/realm-core submodule update --init --depth 1 src/external/sha-1 src/external/sha-2
         shell: bash
       - if: runner.os == 'Linux'
@@ -44,6 +47,37 @@ jobs:
           cp "${{ matrix.file }}" "osu-tools-$TAG-${{ runner.os }}${{ runner.os == 'Windows' && '.exe' || '' }}"
           gh release upload "$TAG" osu-tools-$TAG-* --clobber
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+
+  # LICENSES.txt: this app's licence, every bundled Rust crate's licence
+  # (cargo-about, see licenses/) and realm-core's LICENSE + THIRD-PARTY-NOTICES.
+  licenses:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - run: |
+          cargo about generate -c licenses/about.toml licenses/about.hbs -o third-party.txt
+          raw="https://raw.githubusercontent.com/realm/realm-core/$REALM_TAG"
+          {
+            echo "osu-tools"; echo "========="; echo
+            cat LICENSE; echo; echo
+            cat third-party.txt; echo
+            echo "--------------------------------------------------------------------------------"
+            echo "realm-core $REALM_TAG (Apache-2.0), https://github.com/realm/realm-core"
+            echo "--------------------------------------------------------------------------------"; echo
+            curl -fsSL "$raw/LICENSE"; echo
+            echo "--------------------------------------------------------------------------------"
+            echo "realm-core THIRD-PARTY-NOTICES"
+            echo "--------------------------------------------------------------------------------"; echo
+            curl -fsSL "$raw/THIRD-PARTY-NOTICES"
+          } > LICENSES.txt
+          gh release upload "$TAG" LICENSES.txt --clobber
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}

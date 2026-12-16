@@ -1,0 +1,18 @@
+Third-party software in osu-tools
+=================================
+
+The release binaries contain the Rust crates listed below and realm-core
+(Apache-2.0, at the end of this file). Crates under MPL-2.0 are used
+unmodified; their source code is available at https://crates.io/crates/<name>.
+
+{{#each licenses}}
+--------------------------------------------------------------------------------
+{{name}} ({{id}})
+Used by:
+{{#each used_by}}  - {{crate.name}} {{crate.version}}
+{{/each}}
+--------------------------------------------------------------------------------
+
+{{{text}}}
+
+{{/each}}
