@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod collections;
+mod download;
 mod gui;
 mod realm;
 

@@ -13,6 +13,9 @@ rfd = "0.18.0"
 serde_json = "1.0.154"
 sha2 = "0.10"
 tao = "0.37.3"
+# rustls with ring (ureq's default provider, aws-lc, needs extra build tools)
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 wry = "0.57.3"
 
 [build-dependencies]

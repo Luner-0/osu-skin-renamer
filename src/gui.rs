@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use std::fs;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
 use wry::http::Response;
 use wry::{WebContext, WebViewBuilder};
@@ -44,8 +44,16 @@ struct Index {
     by_md5: HashMap<String, usize>,
 }
 
+/// Messages into the event loop: an IPC request from the page, or script to
+/// run in the page (from background jobs).
+enum UserEvent {
+    Ipc(String),
+    Eval(String),
+}
+
 thread_local! {
     static INDEX: RefCell<Option<Index>> = const { RefCell::new(None) };
+    static PROXY: RefCell<Option<EventLoopProxy<UserEvent>>> = const { RefCell::new(None) };
 }
 
 fn db_mtime(p: &std::path::Path) -> Option<SystemTime> {
@@ -295,6 +303,19 @@ fn handle(cmd: &str, args: &Value, window: &Window) -> Result<Value, String> {
             fs::write(&path, str_arg(args, 1)?).map_err(|e| format!("{}: {e}", path.display()))?;
             Ok(json!(path))
         }
+        // args: [md5…] → starts a background download; the page gets __dlEvent(event) calls.
+        "downloadMaps" => {
+            let proxy = PROXY.with(|p| p.borrow().clone()).ok_or("no event loop")?;
+            crate::download::start(strings(&args[0])?, move |ev| {
+                let _ = proxy.send_event(UserEvent::Eval(format!("__dlEvent({ev})")));
+            })?;
+            Ok(Value::Null)
+        }
+        "cancelDownload" => {
+            crate::download::cancel();
+            Ok(Value::Null)
+        }
+        "openDownloads" => crate::download::open_folder().map(|_| Value::Null),
         // Beatmap pages only, never arbitrary URLs.
         "openBeatmapPage" => {
             let (set, map) = (args[0].as_i64().unwrap_or(0), args[1].as_i64().unwrap_or(0));
@@ -373,8 +394,9 @@ fn serve(path: &str) -> Response<Cow<'static, [u8]>> {
 }
 
 pub fn run() {
-    let event_loop = EventLoopBuilder::<String>::with_user_event().build();
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    PROXY.with(|p| *p.borrow_mut() = Some(event_loop.create_proxy()));
     let window = WindowBuilder::new()
         .with_title("osu! tools")
         .with_inner_size(LogicalSize::new(960.0, 720.0))
@@ -388,7 +410,7 @@ pub fn run() {
         .with_url("app://localhost/")
         .with_background_color((0x0f, 0x10, 0x12, 0xff))
         .with_ipc_handler(move |req| {
-            let _ = proxy.send_event(req.into_body());
+            let _ = proxy.send_event(UserEvent::Ipc(req.into_body()));
         });
     #[cfg(not(target_os = "linux"))]
     let webview = builder.build(&window).expect("create webview");
@@ -406,7 +428,10 @@ pub fn run() {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 let _ = webview.evaluate_script("__tryClose()");
             }
-            Event::UserEvent(msg) => {
+            Event::UserEvent(UserEvent::Eval(script)) => {
+                let _ = webview.evaluate_script(&script);
+            }
+            Event::UserEvent(UserEvent::Ipc(msg)) => {
                 let req: Value = serde_json::from_str(&msg).unwrap_or_default();
                 let cmd = req["cmd"].as_str().unwrap_or_default();
                 if cmd == "quit" {

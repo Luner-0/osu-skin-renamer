@@ -463,6 +463,7 @@
         <div class="spacer"></div>
         <label class="chk" title="Only show maps you don't have installed"><input id="c-missing" type="checkbox" /> Missing only</label>
         <input id="m-filter" class="mini-filter" placeholder="Filter maps" spellcheck="false" />
+        <button id="c-dl" class="btn" style="display: none">Download</button>
         <button id="c-add" class="btn" title="Search your installed beatmaps and add them (Ctrl+F)" disabled>Add beatmaps…</button>
       </div>
       <div class="cols"><span class="c-title">Beatmap</span><span class="c-mapper">Mapper</span><span class="c-stars">Stars</span><span class="c-mode">Mode</span><span class="c-status">Status</span></div>
@@ -476,10 +477,11 @@
     <div data-act="merge">Merge selected into new</div><div data-act="intersect">Intersect selected (maps in all)</div>
     <div data-act="difference">Difference (first minus others)</div><div data-act="inverse">Inverse (installed maps not in selection)</div><hr />
     <div data-act="export">Export as collection.db…</div><div data-act="listing">Save map list…</div><div data-act="missing">Save missing maps list…</div><hr />
+    <div data-act="download">Download missing maps</div><hr />
     <div data-act="delete">Delete</div>
   </div>
   <div id="m-menu" class="menu" hidden>
-    <div data-act="page">Open on osu! website</div><div data-act="copy">Copy "Artist - Title [Diff]"</div><hr /><div data-act="remove">Remove from collection</div>
+    <div data-act="page">Open on osu! website</div><div data-act="copy">Copy "Artist - Title [Diff]"</div><div data-act="download">Download</div><hr /><div data-act="remove">Remove from collection</div>
   </div>
   <dialog id="imp">
     <div class="sp-head">

@@ -563,7 +563,7 @@ pub(crate) mod tests {
         Collections::open(&path)
             .unwrap()
             .apply(&[
-                Change::Upsert { id: "10000000-0000-4000-8000-000000000001".into(), name: "Farm".into(), hashes: vec![h("aa"), h("bb"), h("ee")] },
+                Change::Upsert { id: "10000000-0000-4000-8000-000000000001".into(), name: "Farm".into(), hashes: vec![h("aa"), h("bb"), h("ee"), "0bca43ebbcc2a0cee849c21553029da8".into()] },
                 Change::Upsert { id: "10000000-0000-4000-8000-000000000002".into(), name: "Tournament pool".into(), hashes: vec![h("bb")] },
                 Change::Upsert { id: "10000000-0000-4000-8000-000000000003".into(), name: "Empty".into(), hashes: vec![] },
             ])

@@ -169,6 +169,7 @@
       case "export": return exportDb(picked.length ? picked : cols);
       case "listing": return saveListing(picked, false);
       case "missing": return saveListing(picked, true);
+      case "download": return download(picked.flatMap((c) => c.hashes));
     }
   }
 
@@ -358,6 +359,64 @@
     importDropped(e.dataTransfer.files, row ? row.dataset.id : null);
   });
 
+  // ---- downloading missing maps (download.rs, in the background) ----
+
+  let dl = null; // {total} while a download runs
+
+  async function download(hashes) {
+    if (dl) return call("cancelDownload");
+    const todo = uniq(hashes.filter((h) => info.get(h) === null));
+    if (!todo.length) return setStatus("No missing maps to download.", "ok");
+    try {
+      await call("downloadMaps", todo);
+      dl = { total: todo.length };
+      setStatus(`Looking up ${plural(todo.length, "missing map")}…`);
+      renderDl();
+    } catch (e) { setStatus(errMsg(e), "error"); }
+  }
+
+  window.__dlEvent = (ev) => {
+    if (ev.kind === "progress") { if (dl) setStatus(ev.text); return; }
+    dl = null;
+    renderDl();
+    const parts = [];
+    if (ev.downloaded) parts.push(`Downloaded ${plural(ev.downloaded, "beatmap set")}`);
+    if (ev.notFound.length) parts.push(`${ev.notFound.length} not on the mirror (map updated or deleted)`);
+    if (ev.failed.length) parts.push(`${ev.failed.length} failed (${ev.failed[0].error})`);
+    if (ev.cancelled) parts.push("cancelled");
+    let msg = parts.join(" · ") || "Nothing downloaded";
+    if (ev.downloaded && ev.imported) msg += ". osu! is importing them; close osu! afterwards to see them here.";
+    else if (ev.downloaded) {
+      msg += ". Drag the .osz files from the opened folder into osu!.";
+      call("openDownloads").catch(() => {});
+    }
+    setStatus(msg, ev.failed.length || !ev.downloaded ? "error" : "ok");
+  };
+
+  function renderDl() {
+    const c = current(), btn = $("c-dl");
+    const missing = c ? c.hashes.filter((h) => info.get(h) === null).length : 0;
+    btn.style.display = dl || missing ? "" : "none";
+    btn.textContent = dl ? "Cancel download" : `Download ${missing}`;
+    btn.title = dl ? "Stop downloading" : `Download the ${plural(missing, "map")} you don't have from a beatmap mirror (catboy.best) and import them into osu!`;
+  }
+
+  // Maps imported by osu! in the meantime: check again when the window gets focus.
+  let rechecking = false;
+  async function recheckMissing() {
+    const gone = [...info].filter(([, b]) => b === null).map(([h]) => h);
+    if (!loaded || rechecking || !gone.length) return;
+    rechecking = true;
+    try {
+      const found = await call("beatmapInfo", gone);
+      const n = gone.filter((h) => found[h]).length;
+      for (const h of gone) if (found[h]) info.set(h, found[h]);
+      if (n) { renderAll(); if (!dl) setStatus(`${plural(n, "missing map")} now installed.`, "ok"); }
+    } catch {} // osu! still running: try again next time
+    rechecking = false;
+  }
+  addEventListener("focus", recheckMissing);
+
   async function save() {
     const ch = changes();
     if (!ch.length || busy || renaming) return;
@@ -424,6 +483,7 @@
         for (const act of ["merge", "intersect", "difference"]) menu.querySelector(`[data-act="${act}"]`).classList.toggle("off", !many);
         menu.querySelector('[data-act="difference"]').textContent = `Difference: "${c.name.length > 24 ? c.name.slice(0, 23) + "…" : c.name}" minus the others`;
         menu.querySelector('[data-act="rename"]').classList.toggle("off", many);
+        menu.querySelector('[data-act="download"]').classList.toggle("off", !!dl || !selected().some((x) => x.hashes.some((h) => info.get(h) === null)));
         const act = await contextMenu(e.clientX, e.clientY, menu);
         if (act) op(act);
       });
@@ -575,6 +635,7 @@
   let shownMaps = [];
   function renderMaps() {
     const c = current();
+    renderDl();
     $("c-add").disabled = !c;
     if (!c) {
       $("c-title").textContent = loaded && cols.length ? "No collection selected" : "";
@@ -614,9 +675,14 @@
         const one = mapSel.size === 1 && r.b;
         menu.querySelector('[data-act="page"]').classList.toggle("off", !(one && r.b.setId > 0));
         menu.querySelector('[data-act="copy"]').classList.toggle("off", !one);
+        const gone = [...mapSel].filter((h) => info.get(h) === null);
+        const dlItem = menu.querySelector('[data-act="download"]');
+        dlItem.classList.toggle("off", !gone.length || !!dl);
+        dlItem.textContent = gone.length > 1 ? `Download ${gone.length} missing maps` : "Download";
         menu.querySelector('[data-act="remove"]').textContent = mapSel.size > 1 ? `Remove ${mapSel.size} maps from collection` : "Remove from collection";
         const act = await contextMenu(e.clientX, e.clientY, menu);
         if (act === "remove") removeMaps(current(), [...mapSel]);
+        else if (act === "download") download([...mapSel]);
         else if (act === "page") call("openBeatmapPage", r.b.setId, r.b.mapId).catch((err) => setStatus(errMsg(err), "error"));
         else if (act === "copy") {
           navigator.clipboard.writeText(`${r.b.artist} - ${r.b.title} [${r.b.diff}]`).then(() => setStatus("Copied."), () => setStatus("Couldn't copy.", "error"));
@@ -760,6 +826,7 @@
   $("c-import").addEventListener("click", importDb);
   $("c-export").addEventListener("click", () => exportDb(selected().length > 1 ? selected() : cols));
   $("c-add").addEventListener("click", openAdd);
+  $("c-dl").addEventListener("click", () => { const c = current(); if (dl) call("cancelDownload"); else if (c) download(c.hashes); });
   $("c-save").addEventListener("click", save);
   $("c-undo").addEventListener("click", undo);
   $("c-redo").addEventListener("click", redo);
