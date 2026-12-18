@@ -20,6 +20,7 @@ wry = "0.57.3"
 
 [build-dependencies]
 cmake = "0.1"
+winresource = "0.1"
 
 [profile.release]
 opt-level = "s"

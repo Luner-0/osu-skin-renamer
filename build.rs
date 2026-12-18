@@ -25,5 +25,11 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "linux" {
         println!("cargo:rustc-link-lib=stdc++");
     }
+    // App icon inside the exe (Explorer, taskbar, pinned shortcuts). Resource ID 1,
+    // which gui.rs also loads as the window icon.
+    if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" {
+        winresource::WindowsResource::new().set_icon("assets/icon.ico").compile().expect("embed icon");
+    }
+    println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-changed=build.rs");
 }
