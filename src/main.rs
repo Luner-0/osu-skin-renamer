@@ -1,9 +1,11 @@
 // No console window for the GUI; CLI mode re-attaches to the parent console.
 #![windows_subsystem = "windows"]
 
+mod collections;
 mod gui;
 mod realm;
 
+use collections::{Change, Collections};
 use realm::{Db, Edit};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -86,13 +88,23 @@ fn osu_is_running() -> bool {
 /// Opens the db, refusing while osu! runs: lazer locks client.realm and
 /// opening it then blocks forever. (Copies under other names skip the check.)
 pub fn open_db(path: &Path) -> Result<Db, String> {
+    check_db(path)?;
+    Db::open(path)
+}
+
+pub fn open_collections(path: &Path) -> Result<Collections, String> {
+    check_db(path)?;
+    Collections::open(path)
+}
+
+fn check_db(path: &Path) -> Result<(), String> {
     if !path.exists() {
         return Err(format!("osu! database not found: {}", path.display()));
     }
     if path.file_name().is_some_and(|n| n == "client.realm") && osu_is_running() {
         return Err("osu! is running — close it first, then try again.".into());
     }
-    Db::open(path)
+    Ok(())
 }
 
 // ---- backups: client.realm.2026-11-20T12-34-56-789Z.bak ----
@@ -171,6 +183,13 @@ pub fn write_edits(db_path: &Path, edits: &[(String, Edit)]) -> Result<(Vec<(Str
     Ok((db.apply(edits)?, backup))
 }
 
+/// Backup, then write collection changes in one transaction.
+pub fn write_collections(db_path: &Path, changes: &[Change]) -> Result<(usize, PathBuf), String> {
+    let db = open_collections(db_path)?;
+    let backup = make_backup(db_path)?;
+    Ok((db.apply(changes)?, backup))
+}
+
 // ---- lazer's file store: <osu>/files/a/ab/abcdef… named by SHA-256 ----
 
 pub fn blob_path(db: &Path, hash: &str) -> Option<PathBuf> {
@@ -211,6 +230,9 @@ const USAGE: &str = "osu-skin-renamer — run without arguments for the GUI. Com
   export [file]                           write GUID<TAB>name list (default names.tsv)
   apply [file] [--dry-run]                apply edited names.tsv
   rename --match <regex> --replace <txt>  regex bulk rename [--dry-run]
+  collections                             list beatmap collections
+  collections export [file]               write them as an osu!stable collection.db (default collection.db)
+  collections import <file> [--dry-run]   merge a collection.db into lazer (same name = add to it)
   (--db <path> to target a different client.realm or osu! folder)";
 
 fn cli(argv: Vec<String>) -> Result<(), String> {
@@ -231,6 +253,10 @@ fn cli(argv: Vec<String>) -> Result<(), String> {
     }
     let db_path = resolve_db(db.as_deref());
     let file = || pos.get(1).cloned().unwrap_or_else(|| "names.tsv".into());
+
+    if pos.first().map(String::as_str) == Some("collections") {
+        return collections_cli(&pos[1..], &db_path, dry);
+    }
 
     let edits: Vec<(String, Edit)> = match pos.first().map(String::as_str) {
         Some("list") => {
@@ -301,6 +327,95 @@ fn cli(argv: Vec<String>) -> Result<(), String> {
         println!("{} id(s) not found.", edits.len() - done.len());
     }
     Ok(())
+}
+
+fn collections_cli(pos: &[String], db_path: &Path, dry: bool) -> Result<(), String> {
+    let db = open_collections(db_path)?;
+    let cols = db.list()?;
+    match pos.first().map(String::as_str) {
+        None | Some("list") => {
+            let have: std::collections::HashSet<String> = db.beatmaps()?.into_iter().map(|b| b.md5).collect();
+            println!("{} collections:\n", cols.len());
+            for c in &cols {
+                let missing = c.hashes.iter().filter(|h| !have.contains(*h)).count();
+                let miss = if missing > 0 { format!(", {missing} missing") } else { String::new() };
+                let n = c.hashes.len();
+                println!("  {}  {}  ({n} map{}{miss})", c.id, c.name, if n == 1 { "" } else { "s" });
+            }
+        }
+        Some("export") => {
+            let file = pos.get(1).map_or("collection.db", String::as_str);
+            let data: Vec<_> = cols.iter().map(|c| (c.name.clone(), c.hashes.clone())).collect();
+            fs::write(file, collections::write_collection_db(&data)).map_err(|e| e.to_string())?;
+            println!("Exported {} collections to {file}", cols.len());
+        }
+        Some("import") => {
+            let file = pos.get(1).ok_or("Usage: collections import <collection.db> [--dry-run]")?;
+            let bytes = fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+            let changes = merge_import(&cols, collections::read_collection_db(&bytes)?);
+            for c in &changes {
+                if let Change::Upsert { id, name, hashes } = c {
+                    let old = cols.iter().find(|c| &c.id == id).map_or(0, |c| c.hashes.len());
+                    let what = if old == 0 && !cols.iter().any(|c| &c.id == id) { "new" } else { "add to" };
+                    println!("  {what} \"{name}\": +{} map(s)", hashes.len() - old);
+                }
+            }
+            if changes.is_empty() {
+                println!("Nothing to import: every map is already in your collections.");
+            } else if dry {
+                println!("\nDry run: {} collection(s) NOT changed.", changes.len());
+            } else {
+                drop(db);
+                let (n, backup) = write_collections(db_path, &changes)?;
+                println!("Backup: {}\nImported into {n} collection(s).", backup.display());
+            }
+        }
+        Some(other) => return Err(format!("Unknown collections command: {other}\n\n{USAGE}")),
+    }
+    Ok(())
+}
+
+/// Imported collections join an existing one with the same name, else become new
+/// ones. Only collections that actually gain maps are returned.
+fn merge_import(existing: &[collections::Collection], imported: Vec<(String, Vec<String>)>) -> Vec<Change> {
+    let mut out: Vec<(String, String, Vec<String>)> = Vec::new(); // id, name, hashes
+    for (name, hashes) in imported {
+        let slot = match out.iter().position(|(_, n, _)| *n == name) {
+            Some(i) => i,
+            None => {
+                let (id, current) = match existing.iter().find(|c| c.name == name) {
+                    Some(c) => (c.id.clone(), c.hashes.clone()),
+                    None => (new_uuid(&name), Vec::new()),
+                };
+                out.push((id, name, current));
+                out.len() - 1
+            }
+        };
+        let list = &mut out[slot].2;
+        for h in hashes {
+            if !list.iter().any(|x| x.eq_ignore_ascii_case(&h)) {
+                list.push(h);
+            }
+        }
+    }
+    out.into_iter()
+        .filter(|(id, _, hashes)| existing.iter().find(|c| &c.id == id).map_or(true, |c| c.hashes.len() != hashes.len()))
+        .map(|(id, name, hashes)| Change::Upsert { id, name, hashes })
+        .collect()
+}
+
+/// Random-enough version-4 UUID without pulling in a crate.
+fn new_uuid(seed: &str) -> String {
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let d = Sha256::digest(format!("{t}/{}/{}/{seed}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let mut b: [u8; 16] = d[..16].try_into().unwrap();
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 
 /// GUID <TAB> name lines; '#' comments and blank lines skipped.
@@ -394,6 +509,27 @@ fn sprite_edit_roundtrip() {
     assert!(after.contains(&("zz-new.png".into(), h(b"added"))));
     Db::open(&db_path).unwrap().set_files(&id, &[("zz-new.png".into(), None)]).unwrap();
     assert_eq!(Db::open(&db_path).unwrap().files(&id).unwrap().len(), before.len());
+}
+
+#[test]
+fn import_merges_by_name() {
+    let existing = vec![collections::Collection { id: "id-a".into(), name: "A".into(), hashes: vec!["1".into()], modified: 0 }];
+    let changes = merge_import(&existing, vec![
+        ("A".into(), vec!["1".into(), "2".into()]),
+        ("B".into(), vec!["3".into()]),
+        ("B".into(), vec!["3".into(), "4".into()]),
+        ("A".into(), vec![]),
+    ]);
+    let got: Vec<_> = changes
+        .iter()
+        .map(|c| match c {
+            Change::Upsert { id, name, hashes } => (id.len(), name.clone(), hashes.join(",")),
+            Change::Delete { .. } => unreachable!(),
+        })
+        .collect();
+    assert_eq!(got, vec![(4, "A".to_string(), "1,2".to_string()), (36, "B".to_string(), "3,4".to_string())]);
+    assert!(merge_import(&existing, vec![("A".into(), vec!["1".into()])]).is_empty());
+    assert_ne!(new_uuid("x"), new_uuid("x"));
 }
 
 #[test]

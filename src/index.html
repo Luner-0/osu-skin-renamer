@@ -114,6 +114,8 @@
     .btn.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.08); }
     #save { min-width: 76px; margin-left: 6px; }
     #save:disabled { opacity: 1; background: var(--raised); border-color: var(--border-strong); color: var(--faint); font-weight: 400; }
+    #c-save { min-width: 76px; margin-left: 6px; }
+    #c-save:disabled { opacity: 1; background: var(--raised); border-color: var(--border-strong); color: var(--faint); font-weight: 400; }
     #folder.attention { color: var(--accent); border-color: var(--accent); background: var(--sel); }
 
     /* ---- Skin list ---- */
@@ -256,15 +258,16 @@
     #count { color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
     /* ---- Context menu + dialog ---- */
-    #menu {
+    #menu, .menu {
       position: fixed; z-index: 10; min-width: 168px; padding: 4px;
       background: var(--raised); border: 1px solid var(--border-strong); border-radius: 8px;
       box-shadow: 0 10px 30px rgba(0,0,0,.35), 0 2px 6px rgba(0,0,0,.2);
     }
-    #menu div { padding: 6px 10px; border-radius: 5px; cursor: default; }
-    #menu div:hover { background: var(--hover); }
-    #menu div[data-act="delete"] { color: var(--danger); }
-    #menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
+    #menu div, .menu div { padding: 6px 10px; border-radius: 5px; cursor: default; }
+    #menu div:hover, .menu div:hover { background: var(--hover); }
+    #menu div[data-act="delete"], .menu div[data-act="delete"], .menu div[data-act="remove"] { color: var(--danger); }
+    .menu div.off { opacity: .4; pointer-events: none; }
+    #menu hr, .menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
     #meta {
       margin: auto; width: 400px; padding: 20px; color: var(--text);
       background: var(--raised); border: 1px solid var(--border-strong); border-radius: 12px;
@@ -328,12 +331,65 @@
     .sp-foot { padding: 6px 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sp-foot.error { color: var(--danger); }
     .sp-foot.ok { color: var(--ok); }
+
+    /* ---- View switch (Skins / Collections) ---- */
+    .tabs { display: flex; gap: 2px; padding: 2px; margin-right: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
+    .tabs button { height: 24px; padding: 0 12px; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
+    .tabs button:hover { color: var(--text); }
+    .tabs button.on { background: var(--raised); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+    body.coll .skins-only, body:not(.coll) .coll-only { display: none !important; }
+
+    /* ---- Collections ---- */
+    #coll-side { width: 280px; flex-shrink: 0; display: flex; flex-direction: column; background: var(--surface); border-right: 1px solid var(--border); }
+    .side-head { display: flex; align-items: center; gap: 4px; padding: 10px 8px 6px 14px; }
+    .side-head h2 { flex: 1; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); }
+    #coll-list { flex: 1; overflow-y: auto; outline: none; padding: 0 0 8px; }
+    #coll-list .row .count { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+    #coll-list .row .missing { color: var(--danger); font-size: 11px; font-variant-numeric: tabular-nums; }
+    .mini-filter {
+      height: 28px; margin: 0 8px 6px; padding: 0 9px; border: 1px solid var(--border); border-radius: 7px;
+      background: var(--bg); color: var(--text); font: inherit; outline: none; user-select: text;
+    }
+    .mini-filter:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+    .pane-head { display: flex; align-items: center; gap: 8px; height: 46px; flex-shrink: 0; padding: 0 12px 0 18px; border-bottom: 1px solid var(--border); }
+    .pane-head h2 { flex-shrink: 0; max-width: 45%; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pane-head .sub { min-width: 0; color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pane-head .mini-filter { margin: 0; width: 220px; min-width: 90px; flex-shrink: 1; }
+    .chk { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; cursor: pointer; }
+    .maps .cols, .maps .row { gap: 12px; }
+    .maps .c-title { flex: 1; min-width: 0; }
+    .maps .c-mapper { width: 18%; max-width: 170px; flex-shrink: 0; }
+    .maps .c-stars { width: 52px; flex-shrink: 0; text-align: right; }
+    .maps .c-mode { width: 50px; flex-shrink: 0; }
+    .maps .c-status { width: 74px; flex-shrink: 0; }
+    .maps .row > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .maps .row .c-title b { font-weight: 500; }
+    .maps .row .c-title i { font-style: normal; color: var(--muted); }
+    .maps .row .c-mapper, .maps .row .c-mode, .maps .row .c-status { color: var(--muted); font-size: 12.5px; }
+    .maps .row .c-stars { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12.5px; }
+    .maps .row.gone .c-title { color: var(--faint); font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; }
+    .maps .row.gone .c-status { color: var(--danger); }
+    .vlist { flex: 1; overflow-y: auto; outline: none; position: relative; }
+    .vlist .row { position: absolute; left: 0; right: 0; height: 30px; }
+    .row.drop-target { background: var(--sel); box-shadow: inset 0 0 0 1px var(--accent); }
+    #add-maps {
+      margin: auto; width: min(980px, calc(100vw - 48px)); height: calc(100vh - 48px); max-width: none; max-height: none;
+      color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 12px;
+      box-shadow: 0 24px 60px rgba(0,0,0,.4);
+    }
+    #add-maps[open] { display: flex; flex-direction: column; }
+    #add-maps::backdrop { background: rgba(0,0,0,.45); }
+    #am-query { flex: 1; width: auto; }
+    #am-list .row .c-title::before { content: ""; }
+    #am-list .row.in { opacity: .45; }
+    kbd { font: 11px ui-monospace, Consolas, monospace; padding: 1px 4px; border: 1px solid var(--border-strong); border-radius: 4px; }
   </style>
 </head>
 <body>
   <header>
     <h1>osu! <span>skin renamer</span></h1>
-    <label class="search">
+    <div class="tabs" role="tablist"><button id="tab-skins" class="on" role="tab">Skins</button><button id="tab-coll" role="tab">Collections</button></div>
+    <label class="search skins-only">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       <input id="search" type="text" placeholder="Filter by name or creator" spellcheck="false" />
     </label>
@@ -341,11 +397,14 @@
     <button id="refresh" class="btn icon" title="Reload from database"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></svg></button>
     <button id="folder" class="btn icon" title="osu! folder: auto-detected. Click to choose it yourself."><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
     <div class="sep"></div>
-    <button id="undo" class="btn icon" title="Undo (Ctrl+Z)" disabled><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
-    <button id="redo" class="btn icon" title="Redo (Ctrl+Y)" disabled><svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
-    <button id="save" class="btn primary" title="Write all pending renames to osu! (Ctrl+S)" disabled>Save</button>
+    <button id="c-undo" class="btn icon coll-only" title="Undo (Ctrl+Z)" disabled><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+    <button id="c-redo" class="btn icon coll-only" title="Redo (Ctrl+Y)" disabled><svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
+    <button id="c-save" class="btn primary coll-only" title="Write collection changes to osu! (Ctrl+S)" disabled>Save</button>
+    <button id="undo" class="btn icon skins-only" title="Undo (Ctrl+Z)" disabled><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+    <button id="redo" class="btn icon skins-only" title="Redo (Ctrl+Y)" disabled><svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
+    <button id="save" class="btn primary skins-only" title="Write all pending renames to osu! (Ctrl+S)" disabled>Save</button>
   </header>
-  <main>
+  <main class="skins-only">
     <div class="pane">
       <div class="cols"><span class="c-name">Name</span><span class="c-creator">Creator</span></div>
       <div id="list" tabindex="0"></div>
@@ -363,8 +422,55 @@
       </section>
     </aside>
   </main>
+  <main class="coll-only">
+    <aside id="coll-side">
+      <div class="side-head">
+        <h2>Collections</h2>
+        <button id="c-import" class="btn icon" title="Import an osu!stable collection.db (merges by name)"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></button>
+        <button id="c-export" class="btn icon" title="Export the selected collections (or all) as a collection.db"><svg viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></button>
+        <button id="c-new" class="btn icon" title="New collection (Ctrl+N)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+      </div>
+      <input id="c-filter" class="mini-filter" placeholder="Filter collections" spellcheck="false" />
+      <div id="coll-list" tabindex="0"></div>
+    </aside>
+    <div class="pane maps">
+      <div class="pane-head">
+        <h2 id="c-title">No collection selected</h2><span id="c-sub" class="sub"></span>
+        <div class="spacer"></div>
+        <label class="chk" title="Only show maps you don't have installed"><input id="c-missing" type="checkbox" /> Missing only</label>
+        <input id="m-filter" class="mini-filter" placeholder="Filter maps" spellcheck="false" />
+        <button id="c-add" class="btn" title="Search your installed beatmaps and add them (Ctrl+F)" disabled>Add beatmaps…</button>
+      </div>
+      <div class="cols"><span class="c-title">Beatmap</span><span class="c-mapper">Mapper</span><span class="c-stars">Stars</span><span class="c-mode">Mode</span><span class="c-status">Status</span></div>
+      <div id="map-list" class="vlist" tabindex="0"></div>
+    </div>
+  </main>
   <footer><div id="status">Double-click or F2 to rename · Enter edits sprites · right-click for more · Del deletes</div><div id="count"></div></footer>
 
+  <div id="c-menu" class="menu" hidden>
+    <div data-act="rename">Rename</div><div data-act="duplicate">Duplicate</div><hr />
+    <div data-act="merge">Merge selected into new</div><div data-act="intersect">Intersect selected (maps in all)</div>
+    <div data-act="difference">Difference (first minus others)</div><div data-act="inverse">Inverse (installed maps not in selection)</div><hr />
+    <div data-act="export">Export as collection.db…</div><div data-act="listing">Save map list…</div><div data-act="missing">Save missing maps list…</div><hr />
+    <div data-act="delete">Delete</div>
+  </div>
+  <div id="m-menu" class="menu" hidden>
+    <div data-act="page">Open on osu! website</div><div data-act="copy">Copy "Artist - Title [Diff]"</div><hr /><div data-act="remove">Remove from collection</div>
+  </div>
+  <dialog id="add-maps">
+    <div class="sp-head">
+      <h2 id="am-title"></h2>
+      <input id="am-query" class="mini-filter" placeholder="Search installed maps, e.g.  camellia stars>6 mode=osu status=ranked" spellcheck="false" />
+      <button id="am-all" class="btn" title="Add every map that matches the search" disabled>Add all results</button>
+      <button id="am-add" class="btn primary" disabled>Add</button>
+      <button id="am-close" class="btn icon" title="Close (Esc)"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <div class="maps" style="flex:1;display:flex;flex-direction:column;min-height:0">
+      <div class="cols"><span class="c-title">Beatmap</span><span class="c-mapper">Mapper</span><span class="c-stars">Stars</span><span class="c-mode">Mode</span><span class="c-status">Status</span></div>
+      <div id="am-list" class="vlist" tabindex="0"></div>
+    </div>
+    <div id="am-status" class="sp-foot"></div>
+  </dialog>
   <div id="menu" hidden><div data-act="rename">Rename</div><div data-act="meta">Edit metadata…</div><div data-act="sprites">Edit sprites…</div><hr /><div data-act="delete">Delete</div></div>
   <dialog id="sprites">
     <div class="sp-head">
@@ -414,8 +520,7 @@
     };
 
     // Right-click menu; resolves with "rename" / "delete", or null when dismissed.
-    const menuEl = document.getElementById("menu");
-    function contextMenu(x, y) {
+    function contextMenu(x, y, menuEl = document.getElementById("menu")) {
       return new Promise((resolve) => {
         menuEl.hidden = false;
         menuEl.style.left = Math.min(x, innerWidth - menuEl.offsetWidth) + "px";
@@ -438,7 +543,7 @@
 
     // Window close button (sent by gui.rs): ask first if renames are unsaved.
     window.__tryClose = () => {
-      if ((!dirtySkins().length && !spStaged.size) || confirm("You have unsaved changes. Close anyway and lose them?"))
+      if ((!dirtySkins().length && !spStaged.size && !window.collDirtyCount()) || confirm("You have unsaved changes. Close anyway and lose them?"))
         window.ipc.postMessage(JSON.stringify({ cmd: "quit" }));
     };
 
@@ -1079,9 +1184,9 @@
     }
 
     async function chooseFolder() {
-      if (dirtySkins().length && !confirm("Discard unsaved renames and switch osu! folder?")) return;
+      if ((dirtySkins().length || window.collDirtyCount()) && !confirm("Discard unsaved changes and switch osu! folder?")) return;
       try {
-        if (await window.skins.chooseFolder()) refresh(true);
+        if (await window.skins.chooseFolder()) { refresh(true); window.collReset(); }
       } catch (e) {
         setStatus(errMsg(e), "error");
       }
@@ -1089,7 +1194,7 @@
 
     // Keyboard: F2 to rename, arrows to move selection (Explorer-style).
     document.addEventListener("keydown", (e) => {
-      if (editing) return;
+      if (editing || document.body.classList.contains("coll")) return;
       const vis = visibleSkins();
       const k = e.key.toLowerCase();
       if (e.ctrlKey && k === "s") {
@@ -1125,12 +1230,13 @@
     });
 
     searchEl.addEventListener("input", render);
-    document.getElementById("refresh").addEventListener("click", () => refresh());
+    document.getElementById("refresh").addEventListener("click", () => (document.body.classList.contains("coll") ? window.collRefresh() : refresh()));
     folderBtn.addEventListener("click", chooseFolder);
     document.getElementById("undo").addEventListener("click", undo);
     document.getElementById("redo").addEventListener("click", redo);
     document.getElementById("save").addEventListener("click", save);
     refresh();
   </script>
+  <script src="/collections.js"></script>
 </body>
 </html>
