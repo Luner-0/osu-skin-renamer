@@ -316,6 +316,9 @@ fn handle(cmd: &str, args: &Value, window: &Window) -> Result<Value, String> {
             Ok(Value::Null)
         }
         "openDownloads" => crate::download::open_folder().map(|_| Value::Null),
+        "downloadQueue" => Ok(json!(crate::download::queued())),
+        // Hands all waiting downloads to osu! (starts it if it isn't open) → how many.
+        "importDownloads" => crate::download::import_queued().map(|n| json!(n)),
         // Beatmap pages only, never arbitrary URLs.
         "openBeatmapPage" => {
             let (set, map) = (args[0].as_i64().unwrap_or(0), args[1].as_i64().unwrap_or(0));

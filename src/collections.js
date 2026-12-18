@@ -61,6 +61,7 @@
       renderAll();
       setStatus(`Reading your beatmaps… (first time can take a few seconds with a big library)`);
       await lookup(cols.flatMap((c) => c.hashes));
+      refreshQueue();
       setStatus(cols.length ? HINT : "No collections yet: press + to make one, or import a collection.db from osu!stable.");
     } catch (e) {
       loaded = false;
@@ -368,7 +369,7 @@
     const todo = uniq(hashes.filter((h) => info.get(h) === null));
     if (!todo.length) return setStatus("No missing maps to download.", "ok");
     // Bulk: say how much before starting.
-    if (from && from.length > 1 && !confirm(`Download ${plural(todo.length, "missing map")} from ${plural(from.filter((c) => c.hashes.some((h) => info.get(h) === null)).length, "collection")}?\n\nThey come from the catboy.best mirror and are imported into osu! as they arrive. This can take a while and use several GB; you can cancel at any time.`)) return;
+    if (from && from.length > 1 && !confirm(`Download ${plural(todo.length, "missing map")} from ${plural(from.filter((c) => c.hashes.some((h) => info.get(h) === null)).length, "collection")}?\n\nThey come from the catboy.best mirror. If osu! is open they're imported as they arrive; otherwise press Import afterwards. This can take a while and use several GB; you can cancel at any time.`)) return;
     try {
       await call("downloadMaps", todo);
       dl = { total: todo.length };
@@ -387,18 +388,36 @@
     if (ev.failed.length) parts.push(`${ev.failed.length} failed (${ev.failed[0].error})`);
     if (ev.cancelled) parts.push("cancelled");
     let msg = parts.join(" · ") || "Nothing downloaded";
-    if (ev.downloaded && ev.imported) msg += ". osu! is importing them; close osu! afterwards to see them here.";
-    else if (ev.downloaded) {
-      msg += ". Drag the .osz files from the opened folder into osu!.";
-      call("openDownloads").catch(() => {});
-    }
+    if (ev.sent) msg += `. ${plural(ev.sent, "set")} passed to the open osu!`;
+    if (ev.queued) msg += `. ${ev.queued} waiting for Import`;
     setStatus(msg, ev.failed.length || !ev.downloaded ? "error" : "ok");
+    refreshQueue();
   };
+
+  // Downloads wait in a folder until imported; osu! is never started without asking.
+  let queue = 0;
+  async function refreshQueue() {
+    try { queue = await call("downloadQueue"); } catch { queue = 0; }
+    renderDl();
+  }
+  async function importQueue() {
+    if (!queue || dl) return;
+    try {
+      const n = await call("importDownloads");
+      setStatus(n ? `Sent ${plural(n, "beatmap set")} to osu! (it starts if it isn't open). Close osu! when it's done to see them here.`
+                  : "Opened the downloads folder: drag the .osz files into osu! to import them.", "ok");
+    } catch (e) { setStatus(errMsg(e), "error"); }
+    refreshQueue();
+  }
 
   function renderDl() {
     const c = current(), btn = $("c-dl");
     const missing = c ? c.hashes.filter((h) => info.get(h) === null).length : 0;
     btn.style.display = dl || missing ? "" : "none";
+    const imp = $("c-imp-dl");
+    imp.style.display = queue && !dl ? "" : "none";
+    imp.textContent = `Import ${queue}`;
+    imp.title = `Send ${plural(queue, "downloaded beatmap set")} to osu! (starts osu! if it isn't open)`;
     const all = uniq(cols.flatMap((x) => x.hashes).filter((h) => info.get(h) === null)).length;
     $("c-dl-all").disabled = !!dl || !all;
     $("c-dl-all").title = all ? `Download all ${plural(all, "missing map")} from every collection` : "No missing maps in any collection";
@@ -420,7 +439,7 @@
     } catch {} // osu! still running: try again next time
     rechecking = false;
   }
-  addEventListener("focus", recheckMissing);
+  addEventListener("focus", () => { recheckMissing(); refreshQueue(); });
 
   async function save() {
     const ch = changes();
@@ -831,6 +850,7 @@
 
   $("c-new").addEventListener("click", () => { const c = newCollection(); setTimeout(() => startRename(c)); });
   $("c-import").addEventListener("click", importDb);
+  $("c-imp-dl").addEventListener("click", importQueue);
   $("c-dl-all").addEventListener("click", () => download(cols.flatMap((c) => c.hashes), cols));
   $("c-export").addEventListener("click", () => exportDb(selected().length > 1 ? selected() : cols));
   $("c-add").addEventListener("click", openAdd);

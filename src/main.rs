@@ -80,7 +80,7 @@ pub fn resolve_db(p: Option<&str>) -> PathBuf {
     }
 }
 
-fn osu_is_running() -> bool {
+pub fn osu_is_running() -> bool {
     use std::process::Command;
     #[cfg(windows)]
     {
