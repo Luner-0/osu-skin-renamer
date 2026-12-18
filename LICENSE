@@ -1,0 +1,29 @@
+osu-tools
+Copyright (c) 2026 Luner-0. All rights reserved.
+
+This software, its source code and its documentation are the property of
+the copyright holder.
+
+You may download the official release binaries from
+https://github.com/Luner-0/osu-tools/releases and use them for free, for
+your own personal use.
+
+Without prior written permission from the copyright holder you may not
+copy, modify, merge, publish, distribute, sublicense or sell this software
+or its source code, in whole or in part, or make works based on it. Being
+able to view the source code on GitHub does not grant any of these rights.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE. ALWAYS KEEP A BACKUP OF YOUR osu! DATA.
+
+Third-party components built into the release binaries (Rust crates and
+realm-core) remain under their own licenses, listed in LICENSES.txt on each
+release. Nothing in this license limits the rights those licenses give you.
+
+osu! is a trademark of ppy Pty Ltd. This project is not affiliated with or
+endorsed by ppy.

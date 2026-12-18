@@ -2,6 +2,8 @@
 name = "osu-tools"
 version = "3.0.0"
 edition = "2021"
+license-file = "LICENSE"
+publish = false
 description = "osu!lazer skin renamer and collection manager, working directly on the client.realm database"
 
 [dependencies]
