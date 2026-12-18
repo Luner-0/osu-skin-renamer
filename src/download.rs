@@ -11,7 +11,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// MD5 → beatmap JSON with `beatmapset_id`. Tried in order.
 const LOOKUP: &[&str] = &["https://catboy.best/api/v2/md5/", "https://osu.direct/api/v2/md5/"];
@@ -221,41 +221,63 @@ pub fn start(hashes: Vec<String>, report: impl Fn(Value) + Send + 'static) -> Re
         let agent = agent();
         let cancelled = || CANCEL.load(Ordering::SeqCst);
         let total = hashes.len();
+        // Each set is downloaded as soon as its first map is found, and passed
+        // to osu! in batches, so a big download imports as it goes.
         let mut sets = BTreeSet::new();
-        let mut not_found = Vec::new();
-        let mut failed = Vec::new();
+        let (mut not_found, mut failed) = (Vec::new(), Vec::new());
+        let (mut pending, mut downloaded) = (Vec::new(), 0usize);
+        let mut imported = true;
+        let mut last_import: Option<Instant> = None;
+        let can_batch = lazer_exe().is_some();
         for (i, h) in hashes.iter().enumerate() {
             if cancelled() {
                 break;
             }
-            report(json!({"kind": "progress", "done": i, "total": total, "text": format!("Finding maps on the mirror… {}/{total}", i + 1)}));
-            match lookup_set(&agent, h) {
-                Ok(Some(id)) => {
-                    sets.insert(id);
+            let progress = |what: String| {
+                report(json!({"kind": "progress", "done": i, "total": total,
+                    "text": format!("Map {}/{total} · {downloaded} {} downloaded · {what}", i + 1, if downloaded == 1 { "set" } else { "sets" })}));
+            };
+            progress("looking up…".into());
+            let id = match lookup_set(&agent, h) {
+                Ok(Some(id)) => id,
+                Ok(None) => {
+                    not_found.push(h.clone());
+                    continue;
                 }
-                Ok(None) => not_found.push(h.clone()),
-                Err(e) => failed.push(json!({"md5": h, "error": e})),
+                Err(e) => {
+                    failed.push(json!({"md5": h, "error": e}));
+                    continue;
+                }
+            };
+            if !sets.insert(id) {
+                continue; // another difficulty of a set we already have
             }
-        }
-        let mut files = Vec::new();
-        let n = sets.len();
-        for (i, id) in sets.iter().enumerate() {
-            if cancelled() {
-                break;
-            }
-            report(json!({"kind": "progress", "done": i, "total": n, "text": format!("Downloading beatmap set {}/{n} (#{id})…", i + 1)}));
-            match download_set(&agent, *id, &dir) {
-                Ok(p) => files.push(p),
+            progress(format!("downloading set #{id}…"));
+            match download_set(&agent, id, &dir) {
+                Ok(p) => {
+                    pending.push(p);
+                    downloaded += 1;
+                }
                 Err(e) if e == "cancelled" => break,
                 Err(e) => failed.push(json!({"set": id, "error": e})),
             }
+            // Give a just-started osu! time to come up before sending more.
+            let settled = last_import.is_none_or(|t| t.elapsed() > Duration::from_secs(30));
+            if can_batch && pending.len() >= 25 && settled {
+                imported &= import(&pending);
+                pending.clear();
+                last_import = Some(Instant::now());
+            }
         }
-        if !files.is_empty() {
-            report(json!({"kind": "progress", "done": n, "total": n, "text": "Sending the maps to osu! to import…"}));
+        if !pending.is_empty() {
+            report(json!({"kind": "progress", "done": total, "total": total, "text": "Sending the maps to osu! to import…"}));
+            if let Some(t) = last_import {
+                std::thread::sleep(Duration::from_secs(30).saturating_sub(t.elapsed()));
+            }
+            imported &= import(&pending);
         }
-        let imported = import(&files);
         report(json!({
-            "kind": "done", "sets": n, "downloaded": files.len(), "notFound": not_found, "failed": failed,
+            "kind": "done", "sets": sets.len(), "downloaded": downloaded, "notFound": not_found, "failed": failed,
             "imported": imported, "folder": dir, "cancelled": cancelled(),
         }));
         RUNNING.store(false, Ordering::SeqCst);
