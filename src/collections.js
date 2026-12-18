@@ -4,7 +4,7 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const listEl = $("coll-list"), mapsEl = $("map-list"), countEl = $("count");
-  const HINT = "Drag maps onto a collection to copy them (hold Shift to move) · F2 renames · Del removes · right-click for more";
+  const HINT = "Drag maps onto a collection to copy them (Shift moves) · drop collection.db files on a collection to import · right-click for more";
   const ROW = 30;
 
   let loaded = false, loading = null;
@@ -201,26 +201,162 @@
     } catch (e) { setStatus(errMsg(e), "error"); }
   }
 
+  // ---- importing collection.db files into your collections ----
+  // Each collection from the file(s) gets a target: one of your collections,
+  // "new" (a new collection with its name) or "skip".
+
+  const imp = $("imp");
+  let impItems = [];
+
   async function importDb() {
     try {
-      const imported = await call("importCollectionDb");
-      if (!imported) return;
-      let next = [...cols], added = 0, touched = 0;
-      for (const { name, hashes } of imported) {
-        const i = next.findIndex((c) => c.name === name);
-        if (i < 0) {
-          next.push({ id: newId(), name, hashes: uniq(hashes) });
-          added += hashes.length; touched++;
-        } else {
-          const have = new Set(next[i].hashes);
-          const extra = uniq(hashes.filter((h) => !have.has(h)));
-          if (extra.length) { next[i] = setHashes(next[i], [...next[i].hashes, ...extra]); added += extra.length; touched++; }
-        }
-      }
-      if (!touched) return setStatus("Nothing new: every map in that file is already in your collections.", "ok");
-      commit(next, `Imported ${plural(added, "map")} into ${plural(touched, "collection")} (same name = merged)`);
+      const items = await call("importCollectionDb");
+      if (items) openImport(items);
     } catch (e) { setStatus(errMsg(e), "error"); }
   }
+
+  // Files dropped on the window: collection.db files are read and imported.
+  async function importDropped(files, target = null) {
+    const dbs = [...files].filter((f) => /\.db$/i.test(f.name));
+    if (!dbs.length) return setStatus("Drop osu! collection.db files here to import them.", "error");
+    try {
+      const items = [];
+      for (const f of dbs) {
+        const url = await new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => bad(r.error); r.readAsDataURL(f); });
+        items.push(...(await call("parseCollectionDb", f.name, url.slice(url.indexOf(",") + 1))));
+      }
+      openImport(items, target);
+    } catch (e) { setStatus(errMsg(e), "error"); }
+  }
+
+  const defaultTarget = (name) => { const c = cols.find((x) => x.name.toLowerCase() === name.toLowerCase()); return c ? c.id : "new"; };
+
+  function openImport(items, target = null) {
+    if (!loaded) return setStatus("Collections aren't loaded yet.", "error");
+    if (!items.length) return setStatus("That file has no collections in it.", "error");
+    impItems = items.map((it) => ({ file: it.file, name: it.name || "(no name)", hashes: uniq(it.hashes), target: target || defaultTarget(it.name || "") }));
+    const all = $("imp-all");
+    all.innerHTML = "";
+    const opt = (box, value, text) => { const o = document.createElement("option"); o.value = value; o.textContent = text; box.append(o); };
+    opt(all, "", "…");
+    opt(all, "match", "Same name, else new");
+    opt(all, "new", "A new collection each");
+    for (const c of cols) opt(all, c.id, c.name);
+    opt(all, "skip", "Skip");
+    all.value = "";
+    impRender();
+    imp.showModal();
+    lookup(impItems.flatMap((it) => it.hashes)).then(impRender);
+  }
+
+  // Maps each item adds, given the targets chosen above it (several items may share a target).
+  function impPlan() {
+    const have = new Map(cols.map((c) => [c.id, new Set(c.hashes)]));
+    const newByName = new Map();
+    return impItems.map((it) => {
+      if (it.target === "skip") return 0;
+      let set;
+      if (it.target === "new") {
+        const key = it.name.toLowerCase();
+        if (!newByName.has(key)) newByName.set(key, new Set());
+        set = newByName.get(key);
+      } else set = have.get(it.target);
+      let n = 0;
+      for (const h of it.hashes) if (!set.has(h)) { set.add(h); n++; }
+      return n;
+    });
+  }
+
+  function impRender() {
+    const box = $("imp-rows");
+    box.innerHTML = "";
+    const gains = impPlan();
+    impItems.forEach((it, i) => {
+      const row = document.createElement("div");
+      row.className = "imp-row" + (it.target === "skip" ? " skip" : "");
+      const what = document.createElement("div");
+      what.className = "what";
+      const name = document.createElement("div");
+      name.textContent = it.name;
+      name.title = it.name;
+      const installed = it.hashes.filter((h) => info.get(h)).length;
+      const known = it.hashes.every((h) => info.has(h));
+      const small = document.createElement("small");
+      small.textContent = `${plural(it.hashes.length, "map")}` + (known ? ` · ${installed} installed` : "") + ` · ${it.file}`;
+      what.append(name, small);
+      const arrow = document.createElement("span");
+      arrow.className = "arrow";
+      arrow.textContent = "→";
+      const sel = document.createElement("select");
+      const opt = (value, text) => { const o = document.createElement("option"); o.value = value; o.textContent = text; sel.append(o); };
+      opt("new", `New collection "${it.name.length > 22 ? it.name.slice(0, 21) + "…" : it.name}"`);
+      for (const c of cols) opt(c.id, c.name);
+      opt("skip", "Skip");
+      sel.value = it.target;
+      sel.addEventListener("change", () => { it.target = sel.value; $("imp-all").value = ""; impRender(); });
+      const gain = document.createElement("span");
+      gain.className = "gain";
+      gain.textContent = it.target === "skip" ? "" : gains[i] ? `+${gains[i]}` : "nothing new";
+      if (!gains[i] && it.target !== "skip") gain.style.color = "var(--faint)";
+      row.append(what, arrow, sel, gain);
+      box.append(row);
+    });
+    const total = gains.reduce((a, b) => a + b, 0);
+    $("imp-sum").textContent = total ? `Adds ${plural(total, "map")}. You can still undo, and nothing is written until you Save.` : "Nothing new to add with these choices.";
+    $("imp-ok").disabled = !total;
+  }
+
+  $("imp-all").addEventListener("change", (e) => {
+    const v = e.target.value;
+    if (!v) return;
+    for (const it of impItems) it.target = v === "match" ? defaultTarget(it.name) : v;
+    impRender();
+  });
+  $("imp-cancel").addEventListener("click", () => imp.close());
+  $("imp-ok").addEventListener("click", () => {
+    let next = [...cols], added = 0;
+    const touched = new Set(), created = new Map();
+    for (const it of impItems) {
+      if (it.target === "skip") continue;
+      let i;
+      if (it.target === "new") {
+        const key = it.name.toLowerCase();
+        if (!created.has(key)) {
+          const c = { id: newId(), name: uniqueName(it.name, next), hashes: [] };
+          next.push(c);
+          created.set(key, c.id);
+        }
+        i = next.findIndex((c) => c.id === created.get(key));
+      } else i = next.findIndex((c) => c.id === it.target);
+      if (i < 0) continue;
+      const have = new Set(next[i].hashes);
+      const extra = it.hashes.filter((h) => !have.has(h));
+      if (!extra.length) continue;
+      next[i] = setHashes(next[i], [...next[i].hashes, ...extra]);
+      added += extra.length;
+      touched.add(next[i].id);
+    }
+    imp.close();
+    if (!added) return setStatus("Nothing new to import.", "ok");
+    const names = next.filter((c) => touched.has(c.id)).map((c) => `"${c.name}"`);
+    commit(next, `Imported ${plural(added, "map")} into ${names.length > 2 ? plural(names.length, "collection") : names.join(" and ")}`, [...touched]);
+  });
+
+  // Drop collection.db files on a collection (preset target) or on the list.
+  listEl.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    listEl.classList.add("file-drop");
+  });
+  listEl.addEventListener("dragleave", (e) => { if (e.target === listEl) listEl.classList.remove("file-drop"); });
+  listEl.addEventListener("drop", (e) => {
+    listEl.classList.remove("file-drop");
+    for (const r of listEl.querySelectorAll(".drop-target")) r.classList.remove("drop-target");
+    if (!e.dataTransfer.files.length) return;
+    e.preventDefault();
+    const row = e.target.closest(".row");
+    importDropped(e.dataTransfer.files, row ? row.dataset.id : null);
+  });
 
   async function save() {
     const ch = changes();
@@ -293,9 +429,10 @@
       });
       // Maps dragged from the right pane: copy, or move with Shift.
       row.addEventListener("dragover", (e) => {
-        if (!e.dataTransfer.types.includes("application/x-osu-maps")) return;
+        const isFile = e.dataTransfer.types.includes("Files");
+        if (!isFile && !e.dataTransfer.types.includes("application/x-osu-maps")) return;
         e.preventDefault();
-        e.dataTransfer.dropEffect = e.shiftKey ? "move" : "copy";
+        e.dataTransfer.dropEffect = !isFile && e.shiftKey ? "move" : "copy";
         row.classList.add("drop-target");
       });
       row.addEventListener("dragleave", () => row.classList.remove("drop-target"));
@@ -632,7 +769,7 @@
   for (const id of ["c-filter", "m-filter"]) $(id).addEventListener("keydown", (e) => { if (e.key === "Escape") { e.target.value = ""; e.target.dispatchEvent(new Event("input")); } });
 
   document.addEventListener("keydown", (e) => {
-    if (!isColl() || renaming || busy || am.open) return;
+    if (!isColl() || renaming || busy || am.open || imp.open) return;
     const k = e.key.toLowerCase();
     const inInput = document.activeElement.tagName === "INPUT";
     const inMaps = document.activeElement === mapsEl;

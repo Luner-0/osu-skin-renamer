@@ -382,6 +382,30 @@
     #am-query { flex: 1; width: auto; }
     #am-list .row .c-title::before { content: ""; }
     #am-list .row.in { opacity: .45; }
+    #imp {
+      margin: auto; width: min(760px, calc(100vw - 48px)); max-height: calc(100vh - 48px); padding: 0;
+      color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 12px;
+      box-shadow: 0 24px 60px rgba(0,0,0,.4);
+    }
+    #imp[open] { display: flex; flex-direction: column; }
+    #imp::backdrop { background: rgba(0,0,0,.45); }
+    #imp .sp-head { flex-wrap: wrap; }
+    #imp .sp-head p { flex-basis: 100%; color: var(--muted); font-size: 12px; }
+    #imp-rows { overflow-y: auto; padding: 6px 8px; }
+    .imp-row { display: flex; align-items: center; gap: 12px; padding: 6px 8px; border-radius: 6px; }
+    .imp-row:hover { background: var(--hover); }
+    .imp-row .what { flex: 1; min-width: 0; }
+    .imp-row .what div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .imp-row .what small { color: var(--faint); font-size: 11.5px; }
+    .imp-row .arrow { color: var(--faint); }
+    .imp-row .gain { width: 70px; text-align: right; color: var(--ok); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .imp-row.skip .what, .imp-row.skip .gain { opacity: .45; }
+    #imp select {
+      width: 230px; height: 30px; padding: 0 8px; font: inherit; color: var(--text); background: var(--bg);
+      border: 1px solid var(--border-strong); border-radius: 7px; outline: none;
+    }
+    #imp select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+    #coll-list.file-drop { box-shadow: inset 0 0 0 2px var(--accent); }
     kbd { font: 11px ui-monospace, Consolas, monospace; padding: 1px 4px; border: 1px solid var(--border-strong); border-radius: 4px; }
   </style>
 </head>
@@ -426,7 +450,7 @@
     <aside id="coll-side">
       <div class="side-head">
         <h2>Collections</h2>
-        <button id="c-import" class="btn icon" title="Import an osu!stable collection.db (merges by name)"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></button>
+        <button id="c-import" class="btn icon" title="Import collection.db files into your collections (or drop them here)"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></button>
         <button id="c-export" class="btn icon" title="Export the selected collections (or all) as a collection.db"><svg viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></button>
         <button id="c-new" class="btn icon" title="New collection (Ctrl+N)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
       </div>
@@ -457,6 +481,20 @@
   <div id="m-menu" class="menu" hidden>
     <div data-act="page">Open on osu! website</div><div data-act="copy">Copy "Artist - Title [Diff]"</div><hr /><div data-act="remove">Remove from collection</div>
   </div>
+  <dialog id="imp">
+    <div class="sp-head">
+      <h2>Import collection.db</h2>
+      <div class="spacer"></div>
+      <label class="chk">Set all to <select id="imp-all"></select></label>
+      <p>Choose which of your osu!lazer collections each collection from the file goes into. Maps already in the target are skipped.</p>
+    </div>
+    <div id="imp-rows"></div>
+    <div class="sp-foot" style="display:flex;align-items:center;gap:8px;padding:10px 16px">
+      <span id="imp-sum" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis"></span>
+      <button id="imp-cancel" class="btn">Cancel</button>
+      <button id="imp-ok" class="btn primary">Import</button>
+    </div>
+  </dialog>
   <dialog id="add-maps">
     <div class="sp-head">
       <h2 id="am-title"></h2>

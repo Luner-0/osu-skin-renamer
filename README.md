@@ -69,8 +69,15 @@ press **Save** (**Ctrl+S**), with a single backup, and **Undo** / **Redo** work.
   into new*, *Intersect* (maps in all of them), *Difference* (this one minus
   the others), *Inverse* (installed maps that aren't in the selection), *Export
   as collection.db…*, *Save map list…* and *Save missing maps list…* (text files).
-- **Import** (⤓) reads an osu!stable `collection.db`: a collection with the
-  same name gets the new maps added, others are created. **Export** (⤒)
+- **Import** (⤓) loads one or more `collection.db` files (from osu!stable,
+  CollectionManager, friends…) into the collections you already have in
+  lazer. For every collection in the files you pick where it goes: one of your
+  existing collections, a new collection, or skip. Collections with the same
+  name as one of yours go there by default; *Set all to* sends them all to one
+  place. Maps already in the target are skipped. You can also **drop
+  `collection.db` files** onto the list, or straight onto one of your
+  collections to put them there. On Windows the file picker opens in
+  osu!stable's folder if it's installed. **Export** (⤒)
   writes the selected collections (or all) as a `collection.db` that osu!stable
   and other tools can read.
 
