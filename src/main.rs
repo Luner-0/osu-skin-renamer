@@ -26,14 +26,26 @@ fn data_dir() -> PathBuf {
     }
 }
 
-/// Same folder Electron used for userData, so config.json and backups carry over.
-pub fn config_dir() -> PathBuf {
-    let base = if cfg!(windows) {
+fn config_base() -> PathBuf {
+    if cfg!(windows) {
         data_dir()
     } else {
         env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config"))
-    };
-    base.join("osu-skin-renamer")
+    }
+}
+
+/// Settings, backups and the webview's storage (tags).
+pub fn config_dir() -> PathBuf {
+    config_base().join("osu-tools")
+}
+
+/// Moves the folder of the old osu-skin-renamer name (and, through it, of the
+/// Electron version) so the saved osu! folder, tags and backups carry over.
+fn migrate_config_dir() {
+    let (old, new) = (config_base().join("osu-skin-renamer"), config_dir());
+    if old.is_dir() && !new.exists() {
+        let _ = fs::rename(old, new);
+    }
 }
 
 /// Finds client.realm: honours lazer's "change folder location" (storage.ini → FullPath)
@@ -223,7 +235,7 @@ pub fn write_files(db_path: &Path, id: &str, changes: Vec<(String, Option<Vec<u8
 
 // ---- CLI ----
 
-const USAGE: &str = "osu-skin-renamer — run without arguments for the GUI. Commands:
+const USAGE: &str = "osu-tools — run without arguments for the GUI. Commands:
   list                                    show all skins
   set --id <guid> [--name <text>] [--creator <text>]  edit a single skin
   delete --id <guid>                      delete a single skin (soft delete)
@@ -270,7 +282,7 @@ fn cli(argv: Vec<String>) -> Result<(), String> {
         }
         Some("export") => {
             let skins = open_db(&db_path)?.skins()?;
-            let mut out = String::from("# Edit the names in the second column, then run:  osu-skin-renamer apply\n");
+            let mut out = String::from("# Edit the names in the second column, then run:  osu-tools apply\n");
             for s in &skins {
                 out += &format!("{}\t{}\n", s.id, s.name);
             }
@@ -457,6 +469,7 @@ fn describe(e: &Edit) -> String {
 }
 
 fn main() {
+    migrate_config_dir();
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         return gui::run();

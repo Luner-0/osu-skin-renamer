@@ -1,4 +1,4 @@
-# osu-skin-renamer
+# osu-tools
 
 List, rename and tag osu!**lazer** skins, and manage your beatmap
 collections, directly in the `client.realm` database where lazer keeps them.
@@ -8,12 +8,12 @@ before every write.
 
 ## Download
 
-Grab the latest build from [Releases](https://github.com/Luner-0/osu-skin-renamer/releases):
+Grab the latest build from [Releases](https://github.com/Luner-0/osu-tools/releases):
 
 | File | Platform |
 |---|---|
-| `osu-skin-renamer-<version>-Windows.exe` | Windows: a single ~8 MB exe, no install needed. Uses the WebView2 runtime that ships with Windows 10/11. SmartScreen may warn because it's unsigned (*More info → Run anyway*). |
-| `osu-skin-renamer-<version>-Linux` | Linux: `chmod +x osu-skin-renamer-*-Linux && ./osu-skin-renamer-*-Linux`. Needs `webkit2gtk-4.1` (Arch: `sudo pacman -S webkit2gtk-4.1`). |
+| `osu-tools-<version>-Windows.exe` | Windows: a single ~8 MB exe, no install needed. Uses the WebView2 runtime that ships with Windows 10/11. SmartScreen may warn because it's unsigned (*More info → Run anyway*). |
+| `osu-tools-<version>-Linux` | Linux: `chmod +x osu-tools-*-Linux && ./osu-tools-*-Linux`. Needs `webkit2gtk-4.1` (Arch: `sudo pacman -S webkit2gtk-4.1`). |
 
 ## Using the app
 
@@ -76,9 +76,10 @@ press **Save** (**Ctrl+S**), with a single backup, and **Undo** / **Redo** work.
 | | Windows | Linux |
 |---|---|---|
 | Skin database | `%APPDATA%\osu\client.realm` | `~/.local/share/osu/client.realm` (or `$XDG_DATA_HOME/osu`) |
-| Backups | `%APPDATA%\osu-skin-renamer\backups` | `~/.config/osu-skin-renamer/backups` |
+| Backups | `%APPDATA%\osu-tools\backups` | `~/.config/osu-tools/backups` |
 
-Only the 2 newest backups are kept.
+Only the 2 newest backups are kept. (Settings, tags and backups from the
+old *osu-skin-renamer* versions are moved over on first start.)
 
 The app finds osu! automatically, including a custom location set in
 lazer's settings (*Change folder location*, read from `storage.ini`) and
@@ -91,7 +92,7 @@ it, click **📁 osu! folder** and pick the folder that contains
 Run the exe with a command instead of no arguments:
 
 ```
-osu-skin-renamer list
+osu-tools list
 ```
 Shows all skins with their IDs. Every command accepts `--db <path>` (the
 `client.realm` file or the folder containing it) to use a different database.
@@ -99,39 +100,39 @@ Shows all skins with their IDs. Every command accepts `--db <path>` (the
 ### Edit or delete a single skin
 
 ```
-osu-skin-renamer set --id <guid> --name "New name"
-osu-skin-renamer set --id <guid> --creator "New creator"
-osu-skin-renamer delete --id <guid>
+osu-tools set --id <guid> --name "New name"
+osu-tools set --id <guid> --creator "New creator"
+osu-tools delete --id <guid>
 ```
 
 ### Bulk rename from a list (recommended)
 
 ```
-osu-skin-renamer export
+osu-tools export
 ```
 Writes `names.tsv` (ID → name). Edit the names in the second column
 (tab-separated); lines you don't want to change can be deleted or left as
 they are. Then:
 
 ```
-osu-skin-renamer apply --dry-run   # preview
-osu-skin-renamer apply             # apply
+osu-tools apply --dry-run   # preview
+osu-tools apply             # apply
 ```
 
 ### Collections
 
 ```
-osu-skin-renamer collections                          # list them, with missing-map counts
-osu-skin-renamer collections export [collection.db]   # all collections as an osu!stable collection.db
-osu-skin-renamer collections import collection.db --dry-run
-osu-skin-renamer collections import collection.db     # merge by name into lazer (backup first)
+osu-tools collections                          # list them, with missing-map counts
+osu-tools collections export [collection.db]   # all collections as an osu!stable collection.db
+osu-tools collections import collection.db --dry-run
+osu-tools collections import collection.db     # merge by name into lazer (backup first)
 ```
 
 ### Bulk rename with a regex
 
 ```
-osu-skin-renamer rename --match "^Aristia" --replace "ARST" --dry-run
-osu-skin-renamer rename --match "\s+$" --replace ""        # strip trailing spaces
+osu-tools rename --match "^Aristia" --replace "ARST" --dry-run
+osu-tools rename --match "\s+$" --replace ""        # strip trailing spaces
 ```
 
 ## Building from source
@@ -143,7 +144,7 @@ compiled from source and linked statically.
 ```
 git clone --depth 1 --branch v20.1.2 https://github.com/realm/realm-core.git vendor/realm-core
 git -C vendor/realm-core submodule update --init --depth 1 src/external/sha-1 src/external/sha-2
-cargo build --release      # → target/release/osu-skin-renamer(.exe)
+cargo build --release      # → target/release/osu-tools(.exe)
 cargo test --release
 ```
 

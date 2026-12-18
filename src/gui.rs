@@ -355,7 +355,7 @@ pub fn run() {
     let event_loop = EventLoopBuilder::<String>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
-        .with_title("osu! skin renamer")
+        .with_title("osu! tools")
         .with_inner_size(LogicalSize::new(960.0, 720.0))
         .build(&event_loop)
         .expect("create window");
