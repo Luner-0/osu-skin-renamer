@@ -72,7 +72,10 @@ press **Save** (**Ctrl+S**), with a single backup, and **Undo** / **Redo** work.
   and *Download missing maps*.
 - **Download missing maps:** the **Download N** button (or right-click on
   missing maps or collections) downloads the maps you don't have and hands them
-  to osu!lazer, which imports them (it starts if it isn't running). A collection
+  to osu!lazer, which imports them (it starts if it isn't running). The cloud
+  button at the top of the collection list downloads every missing map from
+  all your collections at once (it asks first); maps are imported in batches
+  as they arrive, so you can cancel at any point and keep what's done. A collection
   only stores each map's MD5 hash, so the app asks the public beatmap mirror
   [catboy.best](https://catboy.best) (falling back to
   [osu.direct](https://osu.direct)) which beatmap set it belongs to, then

@@ -169,7 +169,7 @@
       case "export": return exportDb(picked.length ? picked : cols);
       case "listing": return saveListing(picked, false);
       case "missing": return saveListing(picked, true);
-      case "download": return download(picked.flatMap((c) => c.hashes));
+      case "download": return download(picked.flatMap((c) => c.hashes), picked);
     }
   }
 
@@ -363,10 +363,12 @@
 
   let dl = null; // {total} while a download runs
 
-  async function download(hashes) {
+  async function download(hashes, from = null) {
     if (dl) return call("cancelDownload");
     const todo = uniq(hashes.filter((h) => info.get(h) === null));
     if (!todo.length) return setStatus("No missing maps to download.", "ok");
+    // Bulk: say how much before starting.
+    if (from && from.length > 1 && !confirm(`Download ${plural(todo.length, "missing map")} from ${plural(from.filter((c) => c.hashes.some((h) => info.get(h) === null)).length, "collection")}?\n\nThey come from the catboy.best mirror and are imported into osu! as they arrive. This can take a while and use several GB; you can cancel at any time.`)) return;
     try {
       await call("downloadMaps", todo);
       dl = { total: todo.length };
@@ -397,6 +399,9 @@
     const c = current(), btn = $("c-dl");
     const missing = c ? c.hashes.filter((h) => info.get(h) === null).length : 0;
     btn.style.display = dl || missing ? "" : "none";
+    const all = uniq(cols.flatMap((x) => x.hashes).filter((h) => info.get(h) === null)).length;
+    $("c-dl-all").disabled = !!dl || !all;
+    $("c-dl-all").title = all ? `Download all ${plural(all, "missing map")} from every collection` : "No missing maps in any collection";
     btn.textContent = dl ? "Cancel download" : `Download ${missing}`;
     btn.title = dl ? "Stop downloading" : `Download the ${plural(missing, "map")} you don't have from a beatmap mirror (catboy.best) and import them into osu!`;
   }
@@ -483,7 +488,9 @@
         for (const act of ["merge", "intersect", "difference"]) menu.querySelector(`[data-act="${act}"]`).classList.toggle("off", !many);
         menu.querySelector('[data-act="difference"]').textContent = `Difference: "${c.name.length > 24 ? c.name.slice(0, 23) + "…" : c.name}" minus the others`;
         menu.querySelector('[data-act="rename"]').classList.toggle("off", many);
-        menu.querySelector('[data-act="download"]').classList.toggle("off", !!dl || !selected().some((x) => x.hashes.some((h) => info.get(h) === null)));
+        const selMissing = uniq(selected().flatMap((x) => x.hashes).filter((h) => info.get(h) === null)).length;
+        menu.querySelector('[data-act="download"]').classList.toggle("off", !!dl || !selMissing);
+        menu.querySelector('[data-act="download"]').textContent = selMissing ? `Download ${plural(selMissing, "missing map")}` : "Download missing maps";
         const act = await contextMenu(e.clientX, e.clientY, menu);
         if (act) op(act);
       });
@@ -824,6 +831,7 @@
 
   $("c-new").addEventListener("click", () => { const c = newCollection(); setTimeout(() => startRename(c)); });
   $("c-import").addEventListener("click", importDb);
+  $("c-dl-all").addEventListener("click", () => download(cols.flatMap((c) => c.hashes), cols));
   $("c-export").addEventListener("click", () => exportDb(selected().length > 1 ? selected() : cols));
   $("c-add").addEventListener("click", openAdd);
   $("c-dl").addEventListener("click", () => { const c = current(); if (dl) call("cancelDownload"); else if (c) download(c.hashes); });
