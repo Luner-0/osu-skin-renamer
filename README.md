@@ -71,18 +71,20 @@ press **Save** (**Ctrl+S**), with a single backup, and **Undo** / **Redo** work.
   as collection.db…*, *Save map list…*, *Save missing maps list…* (text files)
   and *Download missing maps*.
 - **Download missing maps:** the **Download N** button (or right-click on
-  missing maps or collections) downloads the maps you don't have and hands them
-  to osu!lazer, which imports them (it starts if it isn't running). The cloud
+  missing maps or collections) downloads the maps you don't have. The cloud
   button at the top of the collection list downloads every missing map from
-  all your collections at once (it asks first); maps are imported in batches
-  as they arrive, so you can cancel at any point and keep what's done. A collection
+  all your collections at once (it asks first). The app never starts osu! on
+  its own: if osu! is already open, the maps are passed to it as they arrive;
+  otherwise they wait, and **Import N** sends them all to osu! in one go when
+  you press it (starting osu! if needed). You can cancel at any point and keep
+  what's done. A collection
   only stores each map's MD5 hash, so the app asks the public beatmap mirror
   [catboy.best](https://catboy.best) (falling back to
   [osu.direct](https://osu.direct)) which beatmap set it belongs to, then
   downloads each set once. Maps that were updated or deleted since they went
-  into the collection can't be found by their old hash. If osu! can't be
-  started automatically, the downloads folder opens and you drag the `.osz`
-  files into osu!. This is the only feature that uses the internet; it sends
+  into the collection can't be found by their old hash. If osu! isn't
+  installed in the usual place, Import opens the downloads folder and you drag
+  the `.osz` files into osu!. This is the only feature that uses the internet; it sends
   the map hashes and set IDs to the mirror, nothing else.
 - **Import** (⤓) loads one or more `collection.db` files (from osu!stable,
   CollectionManager, friends…) into the collections you already have in
@@ -104,7 +106,7 @@ press **Save** (**Ctrl+S**), with a single backup, and **Undo** / **Redo** work.
 | Backups | `%APPDATA%\osu-tools\backups` | `~/.config/osu-tools/backups` |
 | Downloaded maps | `%APPDATA%\osu-tools\downloads` | `~/.config/osu-tools/downloads` |
 
-Only the 2 newest backups are kept. osu! deletes downloaded `.osz` files once it has imported them; leftovers are removed after a week. (Settings, tags and backups from the
+Only the 2 newest backups are kept. Downloaded maps wait there until you import them; once passed to osu! they're removed a day later. (Settings, tags and backups from the
 old *osu-skin-renamer* versions are moved over on first start.)
 
 The app finds osu! automatically, including a custom location set in

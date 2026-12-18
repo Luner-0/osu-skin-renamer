@@ -316,6 +316,9 @@ fn handle(cmd: &str, args: &Value, window: &Window) -> Result<Value, String> {
             Ok(Value::Null)
         }
         "openDownloads" => crate::download::open_folder().map(|_| Value::Null),
+        "downloadQueue" => Ok(json!(crate::download::queued())),
+        // Hands all waiting downloads to osu! (starts it if it isn't open) → how many.
+        "importDownloads" => crate::download::import_queued().map(|n| json!(n)),
         // Beatmap pages only, never arbitrary URLs.
         "openBeatmapPage" => {
             let (set, map) = (args[0].as_i64().unwrap_or(0), args[1].as_i64().unwrap_or(0));
@@ -393,6 +396,20 @@ fn serve(path: &str) -> Response<Cow<'static, [u8]>> {
     Response::builder().header("Content-Type", ty).body(body).unwrap()
 }
 
+/// Window / taskbar icon: from the exe's resources on Windows (all sizes),
+/// from a 64×64 RGBA copy elsewhere. Made from assets/icon.svg.
+fn app_icon() -> Option<tao::window::Icon> {
+    #[cfg(windows)]
+    {
+        use tao::platform::windows::IconExtWindows;
+        tao::window::Icon::from_resource(1, None).ok()
+    }
+    #[cfg(not(windows))]
+    {
+        tao::window::Icon::from_rgba(include_bytes!("../assets/icon-64.rgba").to_vec(), 64, 64).ok()
+    }
+}
+
 pub fn run() {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -400,6 +417,7 @@ pub fn run() {
     let window = WindowBuilder::new()
         .with_title("osu! tools")
         .with_inner_size(LogicalSize::new(960.0, 720.0))
+        .with_window_icon(app_icon())
         .build(&event_loop)
         .expect("create window");
 

@@ -143,12 +143,20 @@ fn download_set(agent: &ureq::Agent, id: i64, dir: &Path) -> Result<PathBuf, Str
     Err(if CANCEL.load(Ordering::SeqCst) { "cancelled".into() } else { last_err })
 }
 
-/// Removes leftovers older than a week (osu! normally deletes an .osz once imported).
+/// Removes half-finished downloads, and handed-over files once osu! has had a
+/// day to import them. Downloaded .osz files waiting for import are kept.
 fn clean_old(dir: &Path) {
-    let week = Duration::from_secs(7 * 24 * 3600);
+    let day = Duration::from_secs(24 * 3600);
+    let old = |e: &fs::DirEntry| {
+        e.metadata().and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age > day)
+    };
     for e in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age > week);
-        if old {
+        if e.file_name().to_string_lossy().ends_with(".part") && old(&e) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+    for e in fs::read_dir(dir.join("sent")).into_iter().flatten().flatten() {
+        if old(&e) {
             let _ = fs::remove_file(e.path());
         }
     }
@@ -165,31 +173,54 @@ fn lazer_exe() -> Option<PathBuf> {
     None
 }
 
-/// Asks osu!lazer to import the files: starting osu!.exe with file paths
-/// imports them (a running osu! gets them passed over). Without a known exe,
-/// each file is opened with its default app, which is osu! when lazer is installed.
-/// Returns false when nothing could be started.
-fn import(files: &[PathBuf]) -> bool {
-    if files.is_empty() {
-        return true;
-    }
-    if let Some(exe) = lazer_exe() {
-        // Windows command lines max out at 32k characters.
-        for (i, chunk) in files.chunks(200).enumerate() {
-            if i > 0 {
-                std::thread::sleep(Duration::from_secs(15)); // let the first instance start up
-            }
-            if std::process::Command::new(&exe).args(chunk).spawn().is_err() {
-                return false;
-            }
+/// Downloaded .osz files not handed to osu! yet.
+fn waiting(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("osz")))
+        .collect();
+    files.sort();
+    files
+}
+
+pub fn queued() -> usize {
+    waiting(&downloads_dir()).len()
+}
+
+/// Hands files to osu!lazer by running osu!.exe with their paths. With osu!
+/// open, that only passes them to the open window; otherwise it starts osu!.
+/// Each file moves to downloads/sent first, so it's never handed over twice.
+fn hand_over(exe: &Path, files: &[PathBuf]) -> Result<usize, String> {
+    let sent = downloads_dir().join("sent");
+    fs::create_dir_all(&sent).map_err(|e| e.to_string())?;
+    let moved: Vec<PathBuf> = files
+        .iter()
+        .filter_map(|f| {
+            let to = sent.join(f.file_name()?);
+            fs::rename(f, &to).ok().map(|_| to)
+        })
+        .collect();
+    // Windows command lines max out at 32k characters.
+    for (i, chunk) in moved.chunks(200).enumerate() {
+        if i > 0 {
+            std::thread::sleep(Duration::from_secs(15)); // a just-started osu! needs a moment
         }
-        return true;
+        std::process::Command::new(exe).args(chunk).spawn().map_err(|e| format!("Couldn't start osu!: {e}"))?;
     }
-    let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
-    if files.len() == 1 {
-        return std::process::Command::new(opener).arg(&files[0]).spawn().is_ok();
+    Ok(moved.len())
+}
+
+/// The Import button: hands every waiting file to osu!, starting it if needed.
+/// Without a known osu!.exe the downloads folder opens instead (Ok(0)).
+pub fn import_queued() -> Result<usize, String> {
+    let files = waiting(&downloads_dir());
+    match lazer_exe() {
+        Some(exe) => hand_over(&exe, &files),
+        None => open_folder().map(|_| 0),
     }
-    false
 }
 
 pub fn open_folder() -> Result<(), String> {
@@ -201,7 +232,8 @@ pub fn open_folder() -> Result<(), String> {
 
 /// Starts the background job for `hashes`. `report` gets JSON events:
 /// {kind: "progress", done, total, text} and finally
-/// {kind: "done", sets, downloaded, notFound: [md5], failed: [{set, error}], imported, folder, cancelled}.
+/// {kind: "done", sets, downloaded, notFound: [md5], failed: [{set, error}], sent, queued, cancelled}
+/// (sent: handed to an open osu!; queued: waiting for the Import button).
 pub fn start(hashes: Vec<String>, report: impl Fn(Value) + Send + 'static) -> Result<(), String> {
     let hashes: BTreeSet<String> = hashes.into_iter().map(|h| h.to_ascii_lowercase()).filter(|h| is_md5(h)).collect();
     if hashes.is_empty() {
@@ -225,10 +257,23 @@ pub fn start(hashes: Vec<String>, report: impl Fn(Value) + Send + 'static) -> Re
         // to osu! in batches, so a big download imports as it goes.
         let mut sets = BTreeSet::new();
         let (mut not_found, mut failed) = (Vec::new(), Vec::new());
-        let (mut pending, mut downloaded) = (Vec::new(), 0usize);
-        let mut imported = true;
-        let mut last_import: Option<Instant> = None;
-        let can_batch = lazer_exe().is_some();
+        let mut downloaded = 0usize;
+        // Maps go to osu! only while it's already open (no new window); the
+        // rest wait in the downloads folder for the Import button.
+        let exe = lazer_exe();
+        let mut sent = 0usize;
+        let mut last_check: Option<Instant> = None;
+        let mut send_if_open = |force: bool| {
+            let Some(exe) = &exe else { return };
+            if !force && last_check.is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
+                return;
+            }
+            last_check = Some(Instant::now());
+            let files = waiting(&dir);
+            if !files.is_empty() && crate::osu_is_running() {
+                sent += hand_over(exe, &files).unwrap_or(0);
+            }
+        };
         for (i, h) in hashes.iter().enumerate() {
             if cancelled() {
                 break;
@@ -254,31 +299,17 @@ pub fn start(hashes: Vec<String>, report: impl Fn(Value) + Send + 'static) -> Re
             }
             progress(format!("downloading set #{id}…"));
             match download_set(&agent, id, &dir) {
-                Ok(p) => {
-                    pending.push(p);
-                    downloaded += 1;
-                }
+                Ok(_) => downloaded += 1,
                 Err(e) if e == "cancelled" => break,
                 Err(e) => failed.push(json!({"set": id, "error": e})),
             }
-            // Give a just-started osu! time to come up before sending more.
-            let settled = last_import.is_none_or(|t| t.elapsed() > Duration::from_secs(30));
-            if can_batch && pending.len() >= 25 && settled {
-                imported &= import(&pending);
-                pending.clear();
-                last_import = Some(Instant::now());
-            }
+            send_if_open(false);
         }
-        if !pending.is_empty() {
-            report(json!({"kind": "progress", "done": total, "total": total, "text": "Sending the maps to osu! to import…"}));
-            if let Some(t) = last_import {
-                std::thread::sleep(Duration::from_secs(30).saturating_sub(t.elapsed()));
-            }
-            imported &= import(&pending);
-        }
+        send_if_open(true);
+        let queued = waiting(&dir).len();
         report(json!({
             "kind": "done", "sets": sets.len(), "downloaded": downloaded, "notFound": not_found, "failed": failed,
-            "imported": imported, "folder": dir, "cancelled": cancelled(),
+            "sent": sent, "queued": queued, "cancelled": cancelled(),
         }));
         RUNNING.store(false, Ordering::SeqCst);
     });
