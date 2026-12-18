@@ -85,6 +85,17 @@ fn strings(v: &Value) -> Result<Vec<String>, String> {
     v.as_array().ok_or("expected a list")?.iter().map(|h| h.as_str().map(String::from).ok_or("expected text".into())).collect()
 }
 
+fn parsed_db(file: &str, bytes: &[u8]) -> Result<Vec<Value>, String> {
+    let cols = collections::read_collection_db(bytes).map_err(|e| format!("{file}: {e}"))?;
+    Ok(cols.into_iter().map(|(name, hashes)| json!({"file": file, "name": name, "hashes": hashes})).collect())
+}
+
+/// osu!stable's folder (where its collection.db lives), if installed in the default place.
+fn stable_dir() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("osu!");
+    dir.join("collection.db").exists().then_some(dir)
+}
+
 fn save_dialog(window: &Window, title: &str, name: &str, filter: (&str, &[&str])) -> Option<PathBuf> {
     rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter(filter.0, filter.1).set_parent(window).save_file()
 }
@@ -246,18 +257,28 @@ fn handle(cmd: &str, args: &Value, window: &Window) -> Result<Value, String> {
             Ok(json!({"changed": n, "backup": backup}))
         }
         // Picks a stable collection.db → [{name, hashes}], or null when cancelled.
+        // Picks one or more collection.db files → [{file, name, hashes}], or null when cancelled.
         "importCollectionDb" => {
-            let Some(file) = rfd::FileDialog::new()
-                .set_title("Import an osu!stable collection.db")
+            let mut dlg = rfd::FileDialog::new()
+                .set_title("Choose collection.db files to import")
                 .add_filter("osu! collections", &["db"])
-                .set_parent(window)
-                .pick_file()
-            else {
-                return Ok(Value::Null);
-            };
-            let bytes = fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-            let cols = collections::read_collection_db(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
-            Ok(cols.into_iter().map(|(name, hashes)| json!({"name": name, "hashes": hashes})).collect())
+                .set_parent(window);
+            if let Some(dir) = stable_dir() {
+                dlg = dlg.set_directory(dir);
+            }
+            let Some(files) = dlg.pick_files() else { return Ok(Value::Null) };
+            let mut out = Vec::new();
+            for file in files {
+                let bytes = fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+                let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                out.extend(parsed_db(&name, &bytes)?);
+            }
+            Ok(json!(out))
+        }
+        // A collection.db dropped on the window: args file name, base64 → [{file, name, hashes}].
+        "parseCollectionDb" => {
+            let name = str_arg(args, 0)?;
+            Ok(json!(parsed_db(name, &b64_decode(str_arg(args, 1)?)?)?))
         }
         // args: [{name, hashes}], suggested file name → saved path or null.
         "exportCollectionDb" => {
