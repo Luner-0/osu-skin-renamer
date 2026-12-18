@@ -1,9 +1,9 @@
 # osu-skin-renamer
 
-List, rename and tag osu!**lazer** skins, directly in the `client.realm`
-database where lazer stores skin names.
+List, rename and tag osu!**lazer** skins, and manage your beatmap
+collections, directly in the `client.realm` database where lazer keeps them.
 
-**osu! must be closed while renaming.** A backup of `client.realm` is made
+**osu! must be closed while renaming or editing collections.** A backup of `client.realm` is made
 before every write.
 
 ## Download
@@ -41,6 +41,35 @@ filters the list.
   selected skin.
 - **Multi-select:** **Ctrl+click** (or Alt+click) to select several skins; tags then apply
   to all of them.
+
+### Collections
+
+The **Collections** tab (top left) manages osu!lazer's beatmap collections,
+the ones shown in song select. Like skins, every change is staged until you
+press **Save** (**Ctrl+S**), with a single backup, and **Undo** / **Redo** work.
+
+- **Left:** your collections, with how many maps each has and how many of
+  those aren't installed (*missing*). **+** (**Ctrl+N**) makes a new one;
+  double-click or **F2** renames; **Del** deletes. **Ctrl+click** / **Shift+click**
+  selects several.
+- **Right:** the maps in the selected collection (artist, title, difficulty,
+  mapper, stars, mode, status). Maps you don't have installed show as their
+  MD5 hash and *missing*; tick **Missing only** to list just those. Select maps
+  and press **Del** to remove them, or drag them onto another collection to
+  copy them (hold **Shift** while dropping to move them).
+- **Add beatmaps…** (**Ctrl+F**) searches your installed maps. Besides words, it
+  understands `stars>5`, `stars<=6.5`, `mode=taiko` (osu, taiko, catch, mania)
+  and `status=ranked` (ranked, loved, qualified, approved, pending, wip,
+  graveyard). Double-click a result to add it, pick several and press **Add**,
+  or **Add all results**.
+- **Right-click** a collection (or several) for: *Duplicate*, *Merge selected
+  into new*, *Intersect* (maps in all of them), *Difference* (this one minus
+  the others), *Inverse* (installed maps that aren't in the selection), *Export
+  as collection.db…*, *Save map list…* and *Save missing maps list…* (text files).
+- **Import** (⤓) reads an osu!stable `collection.db`: a collection with the
+  same name gets the new maps added, others are created. **Export** (⤒)
+  writes the selected collections (or all) as a `collection.db` that osu!stable
+  and other tools can read.
 
 ### Where things live
 
@@ -89,6 +118,15 @@ osu-skin-renamer apply --dry-run   # preview
 osu-skin-renamer apply             # apply
 ```
 
+### Collections
+
+```
+osu-skin-renamer collections                          # list them, with missing-map counts
+osu-skin-renamer collections export [collection.db]   # all collections as an osu!stable collection.db
+osu-skin-renamer collections import collection.db --dry-run
+osu-skin-renamer collections import collection.db     # merge by name into lazer (backup first)
+```
+
 ### Bulk rename with a regex
 
 ```
@@ -121,6 +159,8 @@ Windows exe and the Linux binary and attaches them to the release.
 ## Safety
 
 - Built-in skins (Argon, Triangles, Classic, …) are never touched.
+- Collections only change the `BeatmapCollection` table; beatmaps themselves
+  are only read, never changed.
 - Format upgrades are disabled, so the database can never be upgraded to a
   format lazer can no longer read. If lazer uses a newer format than this
   tool's realm-core, the tool stops with a clear error and can't break anything.

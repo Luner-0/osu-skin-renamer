@@ -1,0 +1,677 @@
+// Collections view: edits osu!lazer's beatmap collections (BeatmapCollection in
+// client.realm) through gui.rs. Uses call / setStatus / contextMenu / errMsg
+// from index.html. Changes are staged locally and written on Save, like skins.
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const listEl = $("coll-list"), mapsEl = $("map-list"), countEl = $("count");
+  const HINT = "Drag maps onto a collection to copy them (hold Shift to move) · F2 renames · Del removes · right-click for more";
+  const ROW = 30;
+
+  let loaded = false, loading = null;
+  let cols = [];               // [{id, name, hashes}] — objects and hash arrays are never changed in place
+  let saved = new Map();       // id → {name, hashes} as in the database
+  const info = new Map();      // md5 → beatmap info, or null when not installed
+  let sel = new Set(), selId = null;       // selected collections; selId is the primary one
+  let mapSel = new Set(), mapAnchor = null; // selected maps (md5) in the right pane
+  let undoStack = [], redoStack = [];
+  let busy = false, renaming = false;
+
+  const isColl = () => document.body.classList.contains("coll");
+  const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  const same = (a, b) => a === b || (a.length === b.length && a.every((x, i) => x === b[i]));
+  const isDirty = (c) => { const s = saved.get(c.id); return !s || s.name !== c.name || !same(s.hashes, c.hashes); };
+  const current = () => cols.find((c) => c.id === selId) || null;
+  const selected = () => cols.filter((c) => sel.has(c.id));
+  const uniq = (arr) => { const seen = new Set(); return arr.filter((h) => !seen.has(h) && seen.add(h)); };
+  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+  function changes() {
+    const out = cols.filter(isDirty).map((c) => ({ id: c.id, name: c.name, hashes: c.hashes }));
+    for (const id of saved.keys()) if (!cols.some((c) => c.id === id)) out.push({ id, delete: true });
+    return out;
+  }
+  window.collDirtyCount = () => (loaded ? changes().length : 0);
+
+  // Random v4 UUID (getRandomValues works outside secure contexts, randomUUID doesn't).
+  function newId() {
+    const b = crypto.getRandomValues(new Uint8Array(16));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  }
+
+  function uniqueName(base, list = cols) {
+    const names = new Set(list.map((c) => c.name.toLowerCase()));
+    if (!names.has(base.toLowerCase())) return base;
+    for (let i = 2; ; i++) if (!names.has(`${base} ${i}`.toLowerCase())) return `${base} ${i}`;
+  }
+
+  // ---- loading + beatmap info ----
+
+  async function load() {
+    setStatus("Loading collections…");
+    try {
+      const list = await call("collections");
+      cols = list.map((c) => ({ id: c.id, name: c.name, hashes: c.hashes })).sort(byName);
+      saved = new Map(cols.map((c) => [c.id, { name: c.name, hashes: c.hashes }]));
+      undoStack = []; redoStack = [];
+      if (!cols.some((c) => c.id === selId)) { selId = cols[0] ? cols[0].id : null; sel = new Set(selId ? [selId] : []); }
+      loaded = true;
+      renderAll();
+      setStatus(`Reading your beatmaps… (first time can take a few seconds with a big library)`);
+      await lookup(cols.flatMap((c) => c.hashes));
+      setStatus(cols.length ? HINT : "No collections yet: press + to make one, or import a collection.db from osu!stable.");
+    } catch (e) {
+      loaded = false;
+      cols = []; renderAll();
+      setStatus(errMsg(e), "error");
+    }
+  }
+
+  async function lookup(hashes) {
+    const todo = uniq(hashes.filter((h) => !info.has(h)));
+    for (let i = 0; i < todo.length; i += 5000) {
+      const part = todo.slice(i, i + 5000);
+      const found = await call("beatmapInfo", part);
+      for (const h of part) info.set(h, found[h] || null);
+    }
+    if (todo.length) renderAll();
+  }
+
+  // ---- staged changes + undo ----
+
+  function commit(next, msg, selectIds) {
+    undoStack.push({ cols, sel: [...sel], selId });
+    redoStack = [];
+    cols = next.sort(byName);
+    if (selectIds) { sel = new Set(selectIds); selId = selectIds[0] ?? null; mapSel.clear(); }
+    setStatus(msg + " — unsaved, press Save (Ctrl+S) to write to osu!");
+    renderAll();
+    lookup(cols.flatMap((c) => c.hashes));
+  }
+
+  function step(from, to, word) {
+    const s = from.pop();
+    if (!s) return;
+    to.push({ cols, sel: [...sel], selId });
+    cols = s.cols; sel = new Set(s.sel); selId = s.selId;
+    mapSel.clear();
+    setStatus(word);
+    renderAll();
+  }
+  const undo = () => step(undoStack, redoStack, "Undone.");
+  const redo = () => step(redoStack, undoStack, "Redone.");
+
+  const setHashes = (c, hashes) => ({ ...c, hashes });
+  const replace = (c, next) => cols.map((x) => (x.id === c.id ? next : x));
+
+  function addMaps(target, hashes, moveFrom = null) {
+    const have = new Set(target.hashes);
+    const add = uniq(hashes.filter((h) => !have.has(h)));
+    let next = replace(target, setHashes(target, [...target.hashes, ...add]));
+    if (moveFrom && moveFrom.id !== target.id) {
+      const gone = new Set(hashes);
+      next = next.map((x) => (x.id === moveFrom.id ? setHashes(x, x.hashes.filter((h) => !gone.has(h))) : x));
+    }
+    if (!add.length && !moveFrom) return setStatus(`Already in "${target.name}".`);
+    commit(next, moveFrom ? `Moved ${plural(hashes.length, "map")} to "${target.name}"` : `Added ${plural(add.length, "map")} to "${target.name}"`);
+  }
+
+  function removeMaps(c, hashes) {
+    if (!c || !hashes.length) return;
+    const gone = new Set(hashes);
+    mapSel.clear();
+    commit(replace(c, setHashes(c, c.hashes.filter((h) => !gone.has(h)))), `Removed ${plural(gone.size, "map")} from "${c.name}"`);
+  }
+
+  function newCollection(name = "New collection", hashes = [], msg) {
+    const c = { id: newId(), name: uniqueName(name), hashes: uniq(hashes) };
+    commit([...cols, c], msg || `Created "${c.name}"`, [c.id]);
+    return c;
+  }
+
+  // ---- collection operations (right-click menu) ----
+
+  async function op(act) {
+    const picked = selected();
+    const first = current();
+    if (!picked.length && act !== "export") return;
+    const names = (list) => (list.length > 3 ? `${list.length} collections` : list.map((c) => c.name).join(" + "));
+    switch (act) {
+      case "rename": return startRename(first);
+      case "duplicate": {
+        const next = [...cols];
+        for (const c of picked) next.push({ id: newId(), name: uniqueName(`${c.name} (copy)`, next), hashes: c.hashes });
+        return commit(next, `Duplicated ${plural(picked.length, "collection")}`, next.slice(cols.length).map((c) => c.id));
+      }
+      case "merge":
+        return newCollection(`Merged: ${names(picked)}`, picked.flatMap((c) => c.hashes), `Merged ${names(picked)} into a new collection`);
+      case "intersect": {
+        const sets = picked.map((c) => new Set(c.hashes));
+        return newCollection(`Common: ${names(picked)}`, picked[0].hashes.filter((h) => sets.every((s) => s.has(h))), `Maps in all of ${names(picked)}`);
+      }
+      case "difference": {
+        const others = new Set(picked.filter((c) => c !== first).flatMap((c) => c.hashes));
+        return newCollection(`${first.name} minus others`, first.hashes.filter((h) => !others.has(h)), `"${first.name}" without maps from the other selected collections`);
+      }
+      case "inverse": {
+        setStatus("Reading your beatmaps…");
+        const all = await call("allHashes");
+        const inSel = new Set(picked.flatMap((c) => c.hashes));
+        return newCollection(`Not in ${names(picked)}`, all.filter((h) => !inSel.has(h)), `Installed maps not in ${names(picked)}`);
+      }
+      case "delete": {
+        sel.clear(); selId = null; mapSel.clear();
+        const gone = new Set(picked.map((c) => c.id));
+        return commit(cols.filter((c) => !gone.has(c.id)), `Deleted ${picked.length === 1 ? `"${picked[0].name}"` : plural(picked.length, "collection")} (Ctrl+Z to undo)`);
+      }
+      case "export": return exportDb(picked.length ? picked : cols);
+      case "listing": return saveListing(picked, false);
+      case "missing": return saveListing(picked, true);
+    }
+  }
+
+  async function exportDb(list) {
+    if (!list.length) return setStatus("Nothing to export.", "error");
+    try {
+      const file = list.length === 1 ? `${list[0].name.replace(/[\\/:*?"<>|]/g, "_")}.db` : "collection.db";
+      const path = await call("exportCollectionDb", list.map((c) => ({ name: c.name, hashes: c.hashes })), file);
+      if (path) setStatus(`Exported ${plural(list.length, "collection")} to ${path}`, "ok");
+    } catch (e) { setStatus(errMsg(e), "error"); }
+  }
+
+  const mapLine = (h) => {
+    const b = info.get(h);
+    if (!b) return `${h}  (not installed)`;
+    return `${b.artist} - ${b.title} [${b.diff}] (${b.mapper})` + (b.mapId > 0 ? `  https://osu.ppy.sh/b/${b.mapId}` : "");
+  };
+
+  async function saveListing(list, missingOnly) {
+    let text = "";
+    for (const c of list) {
+      const hs = missingOnly ? c.hashes.filter((h) => !info.get(h)) : c.hashes;
+      if (missingOnly && !hs.length) continue;
+      text += `${c.name}  (${plural(hs.length, missingOnly ? "missing map" : "map")})\n` + hs.map((h) => "  " + mapLine(h) + "\n").join("") + "\n";
+    }
+    if (!text) return setStatus("No missing maps in the selected collections.", "ok");
+    try {
+      const path = await call("saveText", missingOnly ? "missing maps.txt" : "collections.txt", text);
+      if (path) setStatus(`Saved ${path}`, "ok");
+    } catch (e) { setStatus(errMsg(e), "error"); }
+  }
+
+  async function importDb() {
+    try {
+      const imported = await call("importCollectionDb");
+      if (!imported) return;
+      let next = [...cols], added = 0, touched = 0;
+      for (const { name, hashes } of imported) {
+        const i = next.findIndex((c) => c.name === name);
+        if (i < 0) {
+          next.push({ id: newId(), name, hashes: uniq(hashes) });
+          added += hashes.length; touched++;
+        } else {
+          const have = new Set(next[i].hashes);
+          const extra = uniq(hashes.filter((h) => !have.has(h)));
+          if (extra.length) { next[i] = setHashes(next[i], [...next[i].hashes, ...extra]); added += extra.length; touched++; }
+        }
+      }
+      if (!touched) return setStatus("Nothing new: every map in that file is already in your collections.", "ok");
+      commit(next, `Imported ${plural(added, "map")} into ${plural(touched, "collection")} (same name = merged)`);
+    } catch (e) { setStatus(errMsg(e), "error"); }
+  }
+
+  async function save() {
+    const ch = changes();
+    if (!ch.length || busy || renaming) return;
+    busy = true;
+    setStatus(`Saving ${plural(ch.length, "collection")}…`);
+    try {
+      const res = await call("saveCollections", ch);
+      saved = new Map(cols.map((c) => [c.id, { name: c.name, hashes: c.hashes }]));
+      setStatus(`Saved ${plural(res.changed, "collection")}.  (backup: ${res.backup})`, "ok");
+    } catch (e) { setStatus(errMsg(e), "error"); }
+    busy = false;
+    renderAll();
+  }
+
+  // ---- rendering ----
+
+  function renderAll() {
+    renderCollections();
+    renderMaps();
+    const n = changes().length;
+    $("c-undo").disabled = !undoStack.length;
+    $("c-redo").disabled = !redoStack.length;
+    $("c-save").disabled = !n;
+    $("c-save").textContent = n ? `Save ${n}` : "Save";
+    if (isColl()) countEl.textContent = `${plural(cols.length, "collection")} · ${uniq(cols.flatMap((c) => c.hashes)).length} maps`;
+  }
+
+  function renderCollections() {
+    const q = $("c-filter").value.trim().toLowerCase();
+    listEl.innerHTML = "";
+    const vis = cols.filter((c) => c.name.toLowerCase().includes(q));
+    if (!vis.length) {
+      listEl.innerHTML = `<div class="empty">${!loaded ? "" : cols.length ? "No collections match." : "No collections yet."}</div>`;
+      return;
+    }
+    for (const c of vis) {
+      const row = document.createElement("div");
+      row.className = "row" + (sel.has(c.id) ? " selected" : "") + (isDirty(c) ? " dirty" : "");
+      row.dataset.id = c.id;
+      const name = document.createElement("div");
+      name.className = "name";
+      name.textContent = c.name;
+      name.title = c.name;
+      const missing = c.hashes.filter((h) => info.get(h) === null).length;
+      const miss = document.createElement("span");
+      miss.className = "missing";
+      if (missing) { miss.textContent = `${missing} missing`; miss.title = `${plural(missing, "map")} in this collection aren't installed`; }
+      const count = document.createElement("span");
+      count.className = "count";
+      count.textContent = c.hashes.length;
+      row.append(name, miss, count);
+      row.addEventListener("mousedown", (e) => {
+        if (e.button !== 0 && sel.has(c.id)) return;
+        selectColl(c.id, e.ctrlKey || e.metaKey, e.shiftKey, vis);
+      });
+      name.addEventListener("dblclick", () => startRename(c));
+      row.addEventListener("contextmenu", async (e) => {
+        e.preventDefault();
+        if (renaming) return;
+        if (!sel.has(c.id)) selectColl(c.id);
+        else if (selId !== c.id) { selId = c.id; renderMaps(); }
+        const menu = $("c-menu");
+        const many = sel.size > 1;
+        for (const act of ["merge", "intersect", "difference"]) menu.querySelector(`[data-act="${act}"]`).classList.toggle("off", !many);
+        menu.querySelector('[data-act="difference"]').textContent = `Difference: "${c.name.length > 24 ? c.name.slice(0, 23) + "…" : c.name}" minus the others`;
+        menu.querySelector('[data-act="rename"]').classList.toggle("off", many);
+        const act = await contextMenu(e.clientX, e.clientY, menu);
+        if (act) op(act);
+      });
+      // Maps dragged from the right pane: copy, or move with Shift.
+      row.addEventListener("dragover", (e) => {
+        if (!e.dataTransfer.types.includes("application/x-osu-maps")) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = e.shiftKey ? "move" : "copy";
+        row.classList.add("drop-target");
+      });
+      row.addEventListener("dragleave", () => row.classList.remove("drop-target"));
+      row.addEventListener("drop", (e) => {
+        row.classList.remove("drop-target");
+        const data = e.dataTransfer.getData("application/x-osu-maps");
+        if (!data) return;
+        e.preventDefault();
+        const { from, hashes } = JSON.parse(data);
+        const target = cols.find((x) => x.id === c.id);
+        addMaps(target, hashes, e.shiftKey ? cols.find((x) => x.id === from) : null);
+      });
+      listEl.append(row);
+    }
+  }
+
+  function selectColl(id, toggle = false, range = false, vis = null) {
+    if (renaming) return;
+    if (range && selId && vis) {
+      const a = vis.findIndex((c) => c.id === selId), b = vis.findIndex((c) => c.id === id);
+      const [lo, hi] = a < b ? [a, b] : [b, a];
+      sel = new Set(vis.slice(lo, hi + 1).map((c) => c.id));
+    } else if (toggle) {
+      sel.has(id) ? sel.delete(id) : sel.add(id);
+      selId = sel.has(id) ? id : [...sel].pop() ?? null;
+    } else {
+      sel = new Set([id]);
+      selId = id;
+    }
+    mapSel.clear();
+    if (sel.size > 1) setStatus(`${sel.size} collections selected — right-click to merge, intersect, export…`);
+    // Only toggle classes: re-creating the rows here would swallow the double-click that renames.
+    for (const row of listEl.children) if (row.dataset.id) row.classList.toggle("selected", sel.has(row.dataset.id));
+    mapsEl.scrollTop = 0;
+    renderMaps();
+  }
+
+  function startRename(c) {
+    if (!c || renaming) return;
+    const row = [...listEl.children].find((r) => r.dataset.id === c.id);
+    if (!row) return;
+    renaming = true;
+    const input = document.createElement("input");
+    input.className = "editor";
+    input.value = c.name;
+    input.spellcheck = false;
+    row.querySelector(".name").replaceWith(input);
+    input.focus();
+    input.select();
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      renaming = false;
+      const v = input.value.trim();
+      if (ok && v && v !== c.name) commit(replace(c, { ...c, name: v }), `Renamed to "${v}"`);
+      else renderAll();
+      listEl.focus();
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") finish(true);
+      else if (e.key === "Escape") finish(false);
+      e.stopPropagation();
+    });
+    input.addEventListener("blur", () => finish(true));
+  }
+
+  // Installed maps sorted by artist / title / stars; missing ones after them.
+  function mapRows(c, q, missingOnly) {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const rows = [];
+    for (const h of c.hashes) {
+      const b = info.get(h);
+      if (missingOnly && b !== null) continue;
+      if (words.length) {
+        const hay = (b ? `${b.artist} ${b.title} ${b.diff} ${b.mapper} ${b.mode} ${b.status}` : "").toLowerCase() + " " + h;
+        if (!words.every((w) => hay.includes(w))) continue;
+      }
+      rows.push({ h, b });
+    }
+    const key = (r) => (r.b ? `0${r.b.artist}\u0000${r.b.title}` : `1${r.h}`).toLowerCase();
+    return rows.sort((x, y) => key(x).localeCompare(key(y)) || (x.b && y.b ? x.b.stars - y.b.stars : 0));
+  }
+
+  function mapRow(r, selectedSet) {
+    const row = document.createElement("div");
+    row.className = "row" + (selectedSet.has(r.h) ? " selected" : "") + (r.b ? "" : r.b === null ? " gone" : "");
+    row.dataset.h = r.h;
+    const cell = (cls, text, title) => {
+      const s = document.createElement("span");
+      s.className = cls;
+      s.textContent = text;
+      if (title) s.title = title;
+      row.append(s);
+      return s;
+    };
+    if (r.b) {
+      const t = cell("c-title", "");
+      const b = document.createElement("b");
+      b.textContent = `${r.b.artist} - ${r.b.title} `;
+      const i = document.createElement("i");
+      i.textContent = `[${r.b.diff}]`;
+      t.append(b, i);
+      t.title = `${r.b.artist} - ${r.b.title} [${r.b.diff}]`;
+      cell("c-mapper", r.b.mapper, r.b.mapper);
+      cell("c-stars", r.b.stars > 0 ? r.b.stars.toFixed(2) : "");
+      cell("c-mode", { osu: "osu!", taiko: "taiko", fruits: "catch", mania: "mania" }[r.b.mode] || r.b.mode);
+      cell("c-status", r.b.status === "unknown" ? "" : r.b.status);
+    } else {
+      cell("c-title", r.h, r.b === null ? "This beatmap isn't installed in osu!lazer (MD5 hash shown)" : "");
+      cell("c-mapper", ""); cell("c-stars", ""); cell("c-mode", "");
+      cell("c-status", r.b === null ? "missing" : "…");
+    }
+    return row;
+  }
+
+  // Fixed-height rows; only the visible slice is in the DOM.
+  function virtual(el, rows, make) {
+    el._rows = rows;
+    el._make = make;
+    drawVirtual(el);
+  }
+  function drawVirtual(el) {
+    const rows = el._rows || [];
+    el.innerHTML = "";
+    const pad = document.createElement("div");
+    pad.style.height = rows.length * ROW + 8 + "px";
+    el.append(pad);
+    const first = Math.max(0, Math.floor(el.scrollTop / ROW) - 8);
+    const last = Math.min(rows.length, first + Math.ceil(el.clientHeight / ROW) + 16);
+    for (let i = first; i < last; i++) {
+      const row = el._make(rows[i], i);
+      row.style.top = i * ROW + 4 + "px";
+      el.append(row);
+    }
+  }
+  for (const el of [mapsEl, $("am-list")]) el.addEventListener("scroll", () => drawVirtual(el));
+  addEventListener("resize", () => { if (isColl()) { drawVirtual(mapsEl); drawVirtual($("am-list")); } });
+
+  let shownMaps = [];
+  function renderMaps() {
+    const c = current();
+    $("c-add").disabled = !c;
+    if (!c) {
+      $("c-title").textContent = loaded && cols.length ? "No collection selected" : "";
+      $("c-sub").textContent = "";
+      shownMaps = [];
+      virtual(mapsEl, [], () => null);
+      return;
+    }
+    $("c-title").textContent = c.name;
+    const missing = c.hashes.filter((h) => info.get(h) === null).length;
+    $("c-sub").textContent = plural(c.hashes.length, "map") + (missing ? ` · ${missing} not installed` : "") + (sel.size > 1 ? ` · ${sel.size} collections selected` : "");
+    shownMaps = mapRows(c, $("m-filter").value, $("c-missing").checked);
+    if (!shownMaps.length) {
+      virtual(mapsEl, [], () => null);
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = c.hashes.length ? "No maps match." : "This collection is empty. Use “Add beatmaps…” (Ctrl+F), or drag maps here from another collection.";
+      mapsEl.append(empty);
+      return;
+    }
+    virtual(mapsEl, shownMaps, (r, i) => {
+      const row = mapRow(r, mapSel);
+      row.draggable = true;
+      row.addEventListener("mousedown", (e) => {
+        if (e.button !== 0 && mapSel.has(r.h)) return;
+        pickMap(shownMaps, i, e, mapSel, () => markSel(mapsEl, mapSel));
+      });
+      row.addEventListener("dragstart", (e) => {
+        if (!mapSel.has(r.h)) { mapSel = new Set([r.h]); }
+        e.dataTransfer.setData("application/x-osu-maps", JSON.stringify({ from: c.id, hashes: [...mapSel] }));
+        e.dataTransfer.effectAllowed = "copyMove";
+      });
+      row.addEventListener("contextmenu", async (e) => {
+        e.preventDefault();
+        if (!mapSel.has(r.h)) { mapSel = new Set([r.h]); renderMaps(); }
+        const menu = $("m-menu");
+        const one = mapSel.size === 1 && r.b;
+        menu.querySelector('[data-act="page"]').classList.toggle("off", !(one && r.b.setId > 0));
+        menu.querySelector('[data-act="copy"]').classList.toggle("off", !one);
+        menu.querySelector('[data-act="remove"]').textContent = mapSel.size > 1 ? `Remove ${mapSel.size} maps from collection` : "Remove from collection";
+        const act = await contextMenu(e.clientX, e.clientY, menu);
+        if (act === "remove") removeMaps(current(), [...mapSel]);
+        else if (act === "page") call("openBeatmapPage", r.b.setId, r.b.mapId).catch((err) => setStatus(errMsg(err), "error"));
+        else if (act === "copy") {
+          navigator.clipboard.writeText(`${r.b.artist} - ${r.b.title} [${r.b.diff}]`).then(() => setStatus("Copied."), () => setStatus("Couldn't copy.", "error"));
+        }
+      });
+      return row;
+    });
+  }
+
+  // Re-rendering on mousedown would replace the row and break double-click and dragging.
+  function markSel(el, set) {
+    for (const row of el.children) if (row.dataset.h) row.classList.toggle("selected", set.has(row.dataset.h));
+  }
+
+  // Click / Ctrl+click / Shift+click selection over a list of {h} rows.
+  function pickMap(rows, i, e, set, redraw) {
+    const h = rows[i].h;
+    if (e.shiftKey && mapAnchor !== null) {
+      const a = rows.findIndex((r) => r.h === mapAnchor);
+      const [lo, hi] = a < i ? [a, i] : [i, a];
+      if (!(e.ctrlKey || e.metaKey)) set.clear();
+      for (const r of rows.slice(Math.max(lo, 0), hi + 1)) set.add(r.h);
+    } else if (e.ctrlKey || e.metaKey) {
+      set.has(h) ? set.delete(h) : set.add(h);
+      mapAnchor = h;
+    } else {
+      if (!set.has(h) || set.size > 1) { set.clear(); set.add(h); }
+      mapAnchor = h;
+    }
+    redraw();
+  }
+
+  // ---- "Add beatmaps" dialog: search installed maps ----
+
+  const am = $("add-maps"), amList = $("am-list"), amQuery = $("am-query");
+  let amRows = [], amSel = new Set(), amAll = null, amTimer = null, amSeq = 0;
+
+  function openAdd() {
+    const c = current();
+    if (!c || busy || renaming) return;
+    $("am-title").textContent = `Add to "${c.name}"`;
+    amSel = new Set();
+    am.showModal();
+    amQuery.focus();
+    amQuery.select();
+    amSearch();
+  }
+
+  async function amSearch() {
+    const seq = ++amSeq;
+    $("am-status").textContent = "Searching…";
+    $("am-status").className = "sp-foot";
+    try {
+      const res = await call("searchBeatmaps", amQuery.value, 2000);
+      if (seq !== amSeq) return;
+      for (const b of res.maps) info.set(b.md5, b);
+      amRows = res.maps.map((b) => ({ h: b.md5, b }));
+      amAll = res.all;
+      amRender();
+      const shown = res.total > res.maps.length ? ` (showing the first ${res.maps.length})` : "";
+      $("am-status").textContent = `${plural(res.total, "map")} found${shown} · click, Ctrl+click or Shift+click to pick · double-click adds one · filters: stars>5 mode=taiko status=ranked`;
+    } catch (e) {
+      $("am-status").textContent = errMsg(e);
+      $("am-status").className = "sp-foot error";
+    }
+  }
+
+  function amRender() {
+    const c = current();
+    const have = new Set(c ? c.hashes : []);
+    virtual(amList, amRows, (r, i) => {
+      const row = mapRow(r, amSel);
+      if (have.has(r.h)) { row.classList.add("in"); row.title = "Already in this collection"; }
+      row.addEventListener("mousedown", (e) => pickMap(amRows, i, e, amSel, () => { markSel(amList, amSel); amButtons(); }));
+      row.addEventListener("dblclick", () => { amSel = new Set([r.h]); amAdd([r.h]); });
+      return row;
+    });
+    amButtons();
+  }
+
+  function amButtons() {
+    const c = current();
+    const have = new Set(c ? c.hashes : []);
+    const n = [...amSel].filter((h) => !have.has(h)).length;
+    $("am-add").disabled = !n;
+    $("am-add").textContent = n ? `Add ${n}` : "Add";
+    $("am-all").disabled = !amAll || !amAll.length;
+    $("am-all").title = amAll ? "Add every map that matches the search" : "Too many results: narrow the search first";
+  }
+
+  function amAdd(hashes) {
+    const c = current();
+    if (!c || !hashes.length) return;
+    addMaps(c, hashes);
+    amSel = new Set();
+    amRender();
+  }
+
+  amQuery.addEventListener("input", () => { clearTimeout(amTimer); amTimer = setTimeout(amSearch, 200); });
+  amQuery.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); amList.focus(); }
+    e.stopPropagation();
+  });
+  $("am-add").addEventListener("click", () => amAdd([...amSel]));
+  $("am-all").addEventListener("click", () => amAll && amAdd(amAll));
+  $("am-close").addEventListener("click", () => am.close());
+  am.addEventListener("close", () => { mapsEl.focus(); });
+  amList.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); amAdd([...amSel]); }
+    else if (e.ctrlKey && e.key.toLowerCase() === "a") { e.preventDefault(); amSel = new Set(amRows.map((r) => r.h)); amRender(); }
+  });
+
+  // ---- view switch, toolbar, keyboard ----
+
+  function show(coll) {
+    if (renaming) return;
+    document.body.classList.toggle("coll", coll);
+    $("tab-skins").classList.toggle("on", !coll);
+    $("tab-coll").classList.toggle("on", coll);
+    if (coll) {
+      if (!loaded && !loading) loading = load().finally(() => (loading = null));
+      else { renderAll(); setStatus(HINT); }
+      listEl.focus();
+    } else {
+      render(); // skins view (index.html)
+      setStatus("Double-click or F2 to rename · Enter edits sprites · right-click for more · Del deletes");
+    }
+  }
+  $("tab-skins").addEventListener("click", () => show(false));
+  $("tab-coll").addEventListener("click", () => show(true));
+
+  window.collRefresh = () => {
+    if (window.collDirtyCount() && !confirm("Discard unsaved collection changes and reload from the database?")) return;
+    info.clear();
+    load();
+  };
+  // osu! folder changed: forget everything.
+  window.collReset = () => { loaded = false; info.clear(); cols = []; saved = new Map(); if (isColl()) load(); };
+
+  $("c-new").addEventListener("click", () => { const c = newCollection(); setTimeout(() => startRename(c)); });
+  $("c-import").addEventListener("click", importDb);
+  $("c-export").addEventListener("click", () => exportDb(selected().length > 1 ? selected() : cols));
+  $("c-add").addEventListener("click", openAdd);
+  $("c-save").addEventListener("click", save);
+  $("c-undo").addEventListener("click", undo);
+  $("c-redo").addEventListener("click", redo);
+  $("c-filter").addEventListener("input", renderCollections);
+  $("m-filter").addEventListener("input", () => { mapsEl.scrollTop = 0; renderMaps(); });
+  $("c-missing").addEventListener("change", () => { mapsEl.scrollTop = 0; renderMaps(); });
+  for (const id of ["c-filter", "m-filter"]) $(id).addEventListener("keydown", (e) => { if (e.key === "Escape") { e.target.value = ""; e.target.dispatchEvent(new Event("input")); } });
+
+  document.addEventListener("keydown", (e) => {
+    if (!isColl() || renaming || busy || am.open) return;
+    const k = e.key.toLowerCase();
+    const inInput = document.activeElement.tagName === "INPUT";
+    const inMaps = document.activeElement === mapsEl;
+    if (e.ctrlKey && k === "s") { e.preventDefault(); save(); }
+    else if (e.ctrlKey && !inInput && (k === "y" || (k === "z" && e.shiftKey))) { e.preventDefault(); redo(); }
+    else if (e.ctrlKey && !inInput && k === "z") { e.preventDefault(); undo(); }
+    else if (e.ctrlKey && k === "n") { e.preventDefault(); $("c-new").click(); }
+    else if (e.ctrlKey && k === "f") { e.preventDefault(); openAdd(); }
+    else if (inInput) return;
+    else if (e.ctrlKey && k === "a" && inMaps) { e.preventDefault(); mapSel = new Set(shownMaps.map((r) => r.h)); renderMaps(); }
+    else if (e.key === "F2") { e.preventDefault(); startRename(current()); }
+    else if (e.key === "Delete") {
+      e.preventDefault();
+      if (inMaps) removeMaps(current(), [...mapSel]);
+      else if (sel.size) op("delete");
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const d = e.key === "ArrowDown" ? 1 : -1;
+      if (inMaps) {
+        if (!shownMaps.length) return;
+        let i = shownMaps.findIndex((r) => r.h === mapAnchor) + d;
+        i = Math.max(0, Math.min(shownMaps.length - 1, i));
+        mapSel = new Set([shownMaps[i].h]);
+        mapAnchor = shownMaps[i].h;
+        if (i * ROW < mapsEl.scrollTop) mapsEl.scrollTop = i * ROW;
+        else if ((i + 1) * ROW + 8 > mapsEl.scrollTop + mapsEl.clientHeight) mapsEl.scrollTop = (i + 1) * ROW + 8 - mapsEl.clientHeight;
+        renderMaps();
+      } else {
+        const q = $("c-filter").value.trim().toLowerCase();
+        const vis = cols.filter((c) => c.name.toLowerCase().includes(q));
+        if (!vis.length) return;
+        let i = vis.findIndex((c) => c.id === selId) + d;
+        selectColl(vis[Math.max(0, Math.min(vis.length - 1, i))].id);
+        const row = [...listEl.children].find((r) => r.dataset.id === selId);
+        if (row) row.scrollIntoView({ block: "nearest" });
+      }
+    } else if (e.key === "ArrowRight" && document.activeElement === listEl) { mapsEl.focus(); }
+    else if (e.key === "ArrowLeft" && inMaps) { listEl.focus(); }
+  });
+
+  addEventListener("beforeunload", (e) => { if (window.collDirtyCount()) e.returnValue = false; });
+})();

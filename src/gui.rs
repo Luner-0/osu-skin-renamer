@@ -2,8 +2,13 @@
 //! The page calls `window.ipc.postMessage({id, cmd, args})`; replies go back
 //! through `__reply(id, ok, value)`.
 
+use crate::collections::{self, Beatmap, Change};
 use crate::realm::Edit;
-use crate::{blob_path, config_dir, open_db, resolve_db, write_edits, write_files};
+use crate::{blob_path, config_dir, open_collections, open_db, resolve_db, write_collections, write_edits, write_files};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::SystemTime;
 use base64::Engine;
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -15,7 +20,8 @@ use tao::window::{Window, WindowBuilder};
 use wry::http::Response;
 use wry::{WebContext, WebViewBuilder};
 
-const INDEX: &str = include_str!("index.html");
+const INDEX_HTML: &str = include_str!("index.html");
+const COLLECTIONS_JS: &str = include_str!("collections.js");
 
 fn load_config() -> Value {
     fs::read_to_string(config_dir().join("config.json"))
@@ -27,6 +33,60 @@ fn load_config() -> Value {
 
 fn osu_folder() -> Option<String> {
     load_config()["osuFolder"].as_str().map(String::from)
+}
+
+/// Installed beatmaps, read once and kept until client.realm changes on disk
+/// (our own collection saves don't count: they never touch beatmaps).
+struct Index {
+    path: PathBuf,
+    mtime: Option<SystemTime>,
+    maps: Vec<Beatmap>,
+    by_md5: HashMap<String, usize>,
+}
+
+thread_local! {
+    static INDEX: RefCell<Option<Index>> = const { RefCell::new(None) };
+}
+
+fn db_mtime(p: &std::path::Path) -> Option<SystemTime> {
+    fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+fn with_index<T>(db: &std::path::Path, f: impl FnOnce(&Index) -> T) -> Result<T, String> {
+    INDEX.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let fresh = slot.as_ref().is_some_and(|i| i.path == db && i.mtime == db_mtime(db));
+        if !fresh {
+            let maps = open_collections(db)?.beatmaps()?;
+            let by_md5 = maps.iter().enumerate().map(|(i, b)| (b.md5.to_ascii_lowercase(), i)).collect();
+            *slot = Some(Index { path: db.to_path_buf(), mtime: db_mtime(db), maps, by_md5 });
+        }
+        Ok(f(slot.as_ref().unwrap()))
+    })
+}
+
+fn map_json(b: &Beatmap) -> Value {
+    json!({
+        "md5": b.md5, "artist": b.artist, "title": b.title, "diff": b.diff, "mapper": b.mapper,
+        "stars": (b.stars * 100.0).round() / 100.0, "mode": b.mode, "status": collections::status_name(b.status),
+        "mapId": b.map_id, "setId": b.set_id, "length": (b.length / 1000.0).round(),
+    })
+}
+
+fn pairs(v: &Value) -> Result<Vec<(String, Vec<String>)>, String> {
+    v.as_array()
+        .ok_or("bad collection list")?
+        .iter()
+        .map(|c| Ok((c["name"].as_str().ok_or("bad collection name")?.to_string(), strings(&c["hashes"])?)))
+        .collect()
+}
+
+fn strings(v: &Value) -> Result<Vec<String>, String> {
+    v.as_array().ok_or("expected a list")?.iter().map(|h| h.as_str().map(String::from).ok_or("expected text".into())).collect()
+}
+
+fn save_dialog(window: &Window, title: &str, name: &str, filter: (&str, &[&str])) -> Option<PathBuf> {
+    rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter(filter.0, filter.1).set_parent(window).save_file()
 }
 
 fn handle(cmd: &str, args: &Value, window: &Window) -> Result<Value, String> {
@@ -134,6 +194,96 @@ fn handle(cmd: &str, args: &Value, window: &Window) -> Result<Value, String> {
             let bytes = fs::read(&path).map_err(|e| e.to_string())?;
             Ok(json!({"mtime": m, "data": base64::engine::general_purpose::STANDARD.encode(bytes)}))
         }
+        // ---- collections ----
+        "collections" => {
+            let cols = open_collections(&db())?.list()?;
+            Ok(cols.iter().map(|c| json!({"id": c.id, "name": c.name, "hashes": c.hashes, "modified": c.modified})).collect())
+        }
+        // args: [md5…] → {md5: beatmap} for the ones that are installed.
+        "beatmapInfo" => {
+            let hashes = strings(&args[0])?;
+            with_index(&db(), |ix| {
+                let found: serde_json::Map<String, Value> = hashes
+                    .iter()
+                    .filter_map(|h| ix.by_md5.get(&h.to_ascii_lowercase()).map(|&i| (h.clone(), map_json(&ix.maps[i]))))
+                    .collect();
+                Value::Object(found)
+            })
+        }
+        // args: query, limit → {total, maps: [first `limit` matches]}
+        "searchBeatmaps" => {
+            let (q, limit) = (str_arg(args, 0)?, args[1].as_u64().unwrap_or(500) as usize);
+            with_index(&db(), |ix| {
+                let hits: Vec<&Beatmap> = ix.maps.iter().filter(|b| collections::matches(b, q)).collect();
+                json!({"total": hits.len(), "maps": hits.iter().take(limit).map(|b| map_json(b)).collect::<Vec<_>>(),
+                       "all": if hits.len() <= 20_000 { json!(hits.iter().map(|b| &b.md5).collect::<Vec<_>>()) } else { Value::Null }})
+            })
+        }
+        "allHashes" => with_index(&db(), |ix| json!(ix.maps.iter().map(|b| &b.md5).collect::<Vec<_>>())),
+        // args: [{id, name, hashes} | {id, delete: true}] — one transaction + one backup.
+        "saveCollections" => {
+            let changes = args[0]
+                .as_array()
+                .ok_or("bad saveCollections request")?
+                .iter()
+                .map(|c| {
+                    let id = c["id"].as_str().ok_or("missing collection id")?.to_string();
+                    if c["delete"].as_bool() == Some(true) {
+                        return Ok(Change::Delete { id });
+                    }
+                    let name = c["name"].as_str().ok_or("missing collection name")?.to_string();
+                    Ok(Change::Upsert { id, name, hashes: strings(&c["hashes"])? })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let path = db();
+            let before = db_mtime(&path);
+            let (n, backup) = write_collections(&path, &changes)?;
+            INDEX.with(|cell| {
+                if let Some(ix) = cell.borrow_mut().as_mut().filter(|ix| ix.path == path && ix.mtime == before) {
+                    ix.mtime = db_mtime(&path);
+                }
+            });
+            Ok(json!({"changed": n, "backup": backup}))
+        }
+        // Picks a stable collection.db → [{name, hashes}], or null when cancelled.
+        "importCollectionDb" => {
+            let Some(file) = rfd::FileDialog::new()
+                .set_title("Import an osu!stable collection.db")
+                .add_filter("osu! collections", &["db"])
+                .set_parent(window)
+                .pick_file()
+            else {
+                return Ok(Value::Null);
+            };
+            let bytes = fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let cols = collections::read_collection_db(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+            Ok(cols.into_iter().map(|(name, hashes)| json!({"name": name, "hashes": hashes})).collect())
+        }
+        // args: [{name, hashes}], suggested file name → saved path or null.
+        "exportCollectionDb" => {
+            let cols = pairs(&args[0])?;
+            let Some(path) = save_dialog(window, "Export as collection.db", str_arg(args, 1)?, ("osu! collections", &["db"])) else {
+                return Ok(Value::Null);
+            };
+            fs::write(&path, collections::write_collection_db(&cols)).map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok(json!(path))
+        }
+        // args: suggested file name, text → saved path or null.
+        "saveText" => {
+            let Some(path) = save_dialog(window, "Save list", str_arg(args, 0)?, ("Text", &["txt"])) else { return Ok(Value::Null) };
+            fs::write(&path, str_arg(args, 1)?).map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok(json!(path))
+        }
+        // Beatmap pages only, never arbitrary URLs.
+        "openBeatmapPage" => {
+            let (set, map) = (args[0].as_i64().unwrap_or(0), args[1].as_i64().unwrap_or(0));
+            if set <= 0 {
+                return Err("This beatmap isn't on the osu! website.".into());
+            }
+            let url = if map > 0 { format!("https://osu.ppy.sh/beatmapsets/{set}#{map}") } else { format!("https://osu.ppy.sh/beatmapsets/{set}") };
+            open_url(&url)?;
+            Ok(Value::Null)
+        }
         _ => Err(format!("unknown command {cmd}")),
     }
 }
@@ -156,6 +306,18 @@ fn mtime_ms(p: &std::path::Path) -> i64 {
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+fn open_url(url: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    let r = {
+        use std::os::windows::process::CommandExt;
+        // rundll32 hands the URL to the default browser without a console window.
+        std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).creation_flags(0x0800_0000).spawn()
+    };
+    #[cfg(not(windows))]
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    r.map(drop).map_err(|e| format!("Couldn't open {url}: {e}"))
 }
 
 fn open_in_default_app(path: &std::path::Path) -> Result<(), String> {
@@ -183,7 +345,8 @@ fn serve(path: &str) -> Response<Cow<'static, [u8]>> {
     });
     let (body, ty) = match file {
         Some((b, ty)) => (Cow::Owned(b), ty),
-        None => (Cow::Borrowed(INDEX.as_bytes()), "text/html; charset=utf-8"),
+        None if path == "/collections.js" => (Cow::Borrowed(COLLECTIONS_JS.as_bytes()), "text/javascript; charset=utf-8"),
+        None => (Cow::Borrowed(INDEX_HTML.as_bytes()), "text/html; charset=utf-8"),
     };
     Response::builder().header("Content-Type", ty).body(body).unwrap()
 }

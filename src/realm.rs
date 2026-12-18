@@ -1,49 +1,53 @@
 //! Minimal hand-written bindings to realm-core's C API (src/realm.h) — only
-//! what's needed to read and edit lazer's `Skin` objects.
+//! what's needed to read and edit lazer's `Skin` objects (here) and its
+//! beatmap collections (collections.rs).
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
 
-type Ptr = *mut c_void;
+pub(crate) type Ptr = *mut c_void;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Value {
-    data: [u64; 2], // union realm_value.values (16 bytes)
-    ty: i32,        // realm_value_type_e
+pub(crate) struct Value {
+    pub(crate) data: [u64; 2], // union realm_value.values (16 bytes)
+    pub(crate) ty: i32,        // realm_value_type_e
 }
-const TYPE_NULL: i32 = 0;
-const TYPE_BOOL: i32 = 2;
-const TYPE_STRING: i32 = 3;
-const TYPE_LINK: i32 = 10;
-const TYPE_UUID: i32 = 11;
+pub(crate) const TYPE_NULL: i32 = 0;
+pub(crate) const TYPE_INT: i32 = 1;
+pub(crate) const TYPE_BOOL: i32 = 2;
+pub(crate) const TYPE_STRING: i32 = 3;
+pub(crate) const TYPE_TIMESTAMP: i32 = 5;
+pub(crate) const TYPE_DOUBLE: i32 = 7;
+pub(crate) const TYPE_LINK: i32 = 10;
+pub(crate) const TYPE_UUID: i32 = 11;
 
 #[repr(C)]
-struct ClassInfo {
-    name: *const c_char,
-    primary_key: *const c_char,
-    num_properties: usize,
-    num_computed_properties: usize,
-    key: u32,
-    flags: i32,
-}
-
-#[repr(C)]
-struct PropertyInfo {
-    name: *const c_char,
-    public_name: *const c_char,
-    ty: i32,
-    collection_type: i32,
-    link_target: *const c_char,
-    link_origin_property_name: *const c_char,
-    key: i64,
-    flags: i32,
+pub(crate) struct ClassInfo {
+    pub(crate) name: *const c_char,
+    pub(crate) primary_key: *const c_char,
+    pub(crate) num_properties: usize,
+    pub(crate) num_computed_properties: usize,
+    pub(crate) key: u32,
+    pub(crate) flags: i32,
 }
 
 #[repr(C)]
-struct Link {
-    table: u32,
-    target: i64,
+pub(crate) struct PropertyInfo {
+    pub(crate) name: *const c_char,
+    pub(crate) public_name: *const c_char,
+    pub(crate) ty: i32,
+    pub(crate) collection_type: i32,
+    pub(crate) link_target: *const c_char,
+    pub(crate) link_origin_property_name: *const c_char,
+    pub(crate) key: i64,
+    pub(crate) flags: i32,
+}
+
+#[repr(C)]
+pub(crate) struct Link {
+    pub(crate) table: u32,
+    pub(crate) target: i64,
 }
 
 #[repr(C)]
@@ -55,15 +59,32 @@ struct Error {
     path: *const c_char,
 }
 
+// Only the tests build realms from scratch.
+#[cfg(test)]
 extern "C" {
+    pub(crate) fn realm_schema_new(classes: *const ClassInfo, n: usize, props: *const *const PropertyInfo) -> Ptr;
+    pub(crate) fn realm_config_set_schema(c: Ptr, s: Ptr);
+    pub(crate) fn realm_config_set_schema_mode(c: Ptr, mode: i32);
+    pub(crate) fn realm_config_set_schema_version(c: Ptr, v: u64);
+    pub(crate) fn realm_object_create(r: Ptr, class: u32) -> Ptr;
+    pub(crate) fn realm_set_embedded(obj: Ptr, prop: i64) -> Ptr;
+}
+
+extern "C" {
+    pub(crate) fn realm_object_create_with_primary_key(r: Ptr, class: u32, pk: Value) -> Ptr;
+    pub(crate) fn realm_object_find_with_primary_key(r: Ptr, class: u32, pk: Value, found: *mut bool) -> Ptr;
+    pub(crate) fn realm_object_delete(obj: Ptr) -> bool;
+    pub(crate) fn realm_list_get(list: Ptr, i: usize, out: *mut Value) -> bool;
+    pub(crate) fn realm_list_insert(list: Ptr, i: usize, v: Value) -> bool;
+    pub(crate) fn realm_list_clear(list: Ptr) -> bool;
     fn realm_get_last_error(err: *mut Error) -> bool;
     fn realm_clear_last_error() -> bool;
-    fn realm_release(p: Ptr);
-    fn realm_config_new() -> Ptr;
-    fn realm_config_set_path(c: Ptr, path: *const c_char);
-    fn realm_config_set_disable_format_upgrade(c: Ptr, v: bool);
-    fn realm_config_set_scheduler(c: Ptr, s: Ptr);
-    fn realm_scheduler_new(
+    pub(crate) fn realm_release(p: Ptr);
+    pub(crate) fn realm_config_new() -> Ptr;
+    pub(crate) fn realm_config_set_path(c: Ptr, path: *const c_char);
+    pub(crate) fn realm_config_set_disable_format_upgrade(c: Ptr, v: bool);
+    pub(crate) fn realm_config_set_scheduler(c: Ptr, s: Ptr);
+    pub(crate) fn realm_scheduler_new(
         ud: Ptr,
         free: Option<extern "C" fn(Ptr)>,
         notify: extern "C" fn(Ptr, Ptr),
@@ -71,38 +92,38 @@ extern "C" {
         is_same_as: extern "C" fn(Ptr, Ptr) -> bool,
         can_deliver: extern "C" fn(Ptr) -> bool,
     ) -> Ptr;
-    fn realm_open(c: Ptr) -> Ptr;
-    fn realm_close(r: Ptr) -> bool;
-    fn realm_begin_write(r: Ptr) -> bool;
-    fn realm_commit(r: Ptr) -> bool;
-    fn realm_rollback(r: Ptr) -> bool;
+    pub(crate) fn realm_open(c: Ptr) -> Ptr;
+    pub(crate) fn realm_close(r: Ptr) -> bool;
+    pub(crate) fn realm_begin_write(r: Ptr) -> bool;
+    pub(crate) fn realm_commit(r: Ptr) -> bool;
+    pub(crate) fn realm_rollback(r: Ptr) -> bool;
     fn realm_find_class(r: Ptr, name: *const c_char, found: *mut bool, out: *mut ClassInfo) -> bool;
     fn realm_find_property(r: Ptr, class: u32, name: *const c_char, found: *mut bool, out: *mut PropertyInfo) -> bool;
-    fn realm_query_parse(r: Ptr, class: u32, q: *const c_char, nargs: usize, args: *const c_void) -> Ptr;
-    fn realm_query_find_all(q: Ptr) -> Ptr;
-    fn realm_results_count(res: Ptr, out: *mut usize) -> bool;
-    fn realm_results_get_object(res: Ptr, i: usize) -> Ptr;
-    fn realm_get_value(obj: Ptr, prop: i64, out: *mut Value) -> bool;
-    fn realm_set_value(obj: Ptr, prop: i64, v: Value, is_default: bool) -> bool;
-    fn realm_get_linked_object(obj: Ptr, prop: i64) -> Ptr;
-    fn realm_object_as_link(obj: Ptr) -> Link;
+    pub(crate) fn realm_query_parse(r: Ptr, class: u32, q: *const c_char, nargs: usize, args: *const c_void) -> Ptr;
+    pub(crate) fn realm_query_find_all(q: Ptr) -> Ptr;
+    pub(crate) fn realm_results_count(res: Ptr, out: *mut usize) -> bool;
+    pub(crate) fn realm_results_get_object(res: Ptr, i: usize) -> Ptr;
+    pub(crate) fn realm_get_value(obj: Ptr, prop: i64, out: *mut Value) -> bool;
+    pub(crate) fn realm_set_value(obj: Ptr, prop: i64, v: Value, is_default: bool) -> bool;
+    pub(crate) fn realm_get_linked_object(obj: Ptr, prop: i64) -> Ptr;
+    pub(crate) fn realm_object_as_link(obj: Ptr) -> Link;
     fn realm_object_get_or_create_with_primary_key(r: Ptr, class: u32, pk: Value, did_create: *mut bool) -> Ptr;
-    fn realm_get_list(obj: Ptr, prop: i64) -> Ptr;
-    fn realm_list_size(list: Ptr, out: *mut usize) -> bool;
-    fn realm_list_get_linked_object(list: Ptr, i: usize) -> Ptr;
-    fn realm_list_insert_embedded(list: Ptr, i: usize) -> Ptr;
+    pub(crate) fn realm_get_list(obj: Ptr, prop: i64) -> Ptr;
+    pub(crate) fn realm_list_size(list: Ptr, out: *mut usize) -> bool;
+    pub(crate) fn realm_list_get_linked_object(list: Ptr, i: usize) -> Ptr;
+    pub(crate) fn realm_list_insert_embedded(list: Ptr, i: usize) -> Ptr;
     fn realm_list_erase(list: Ptr, i: usize) -> bool;
 }
 
 /// Owned realm handle, released on drop.
-struct Handle(Ptr);
+pub(crate) struct Handle(pub(crate) Ptr);
 impl Drop for Handle {
     fn drop(&mut self) {
         unsafe { realm_release(self.0) }
     }
 }
 
-fn last_error() -> String {
+pub(crate) fn last_error() -> String {
     unsafe {
         let mut e: Error = std::mem::zeroed();
         if !realm_get_last_error(&mut e) || e.message.is_null() {
@@ -114,30 +135,30 @@ fn last_error() -> String {
     }
 }
 
-fn check(ok: bool) -> Result<(), String> {
+pub(crate) fn check(ok: bool) -> Result<(), String> {
     if ok { Ok(()) } else { Err(last_error()) }
 }
 
-fn handle(p: Ptr) -> Result<Handle, String> {
+pub(crate) fn handle(p: Ptr) -> Result<Handle, String> {
     if p.is_null() { Err(last_error()) } else { Ok(Handle(p)) }
 }
 
-fn cstr(s: &str) -> CString {
+pub(crate) fn cstr(s: &str) -> CString {
     CString::new(s).expect("no NUL in literal")
 }
 
-fn string_value(s: &str) -> Value {
+pub(crate) fn string_value(s: &str) -> Value {
     Value { data: [s.as_ptr() as u64, s.len() as u64], ty: TYPE_STRING }
 }
 
-fn class_key(realm: Ptr, name: &str) -> Result<u32, String> {
+pub(crate) fn class_key(realm: Ptr, name: &str) -> Result<u32, String> {
     let mut found = false;
     let mut ci: ClassInfo = unsafe { std::mem::zeroed() };
     check(unsafe { realm_find_class(realm, cstr(name).as_ptr(), &mut found, &mut ci) })?;
     if found { Ok(ci.key) } else { Err(format!("No {name} table in this database — is it an osu!lazer client.realm?")) }
 }
 
-fn prop_key(realm: Ptr, class: u32, class_name: &str, name: &str) -> Result<i64, String> {
+pub(crate) fn prop_key(realm: Ptr, class: u32, class_name: &str, name: &str) -> Result<i64, String> {
     let mut found = false;
     let mut pi: PropertyInfo = unsafe { std::mem::zeroed() };
     check(unsafe { realm_find_property(realm, class, cstr(name).as_ptr(), &mut found, &mut pi) })?;
@@ -167,18 +188,16 @@ pub enum Edit {
     Delete,
 }
 
-pub struct Db {
-    realm: Handle,
-    class: u32,
-    id: i64,
-    name: i64,
-    creator: i64,
-    instantiation: i64,
-    delete_pending: i64,
-}
+/// An open realm; closed and released on drop.
+pub(crate) struct Realm(pub(crate) Ptr);
 
-impl Db {
-    pub fn open(path: &Path) -> Result<Db, String> {
+impl Realm {
+    pub(crate) fn open(path: &Path) -> Result<Realm, String> {
+        Realm::open_with(path, |_| {})
+    }
+
+    /// `setup` can adjust the config before opening (tests set a schema with it).
+    pub(crate) fn open_with(path: &Path, setup: impl FnOnce(Ptr)) -> Result<Realm, String> {
         let p = CString::new(path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
         unsafe {
             let cfg = Handle(realm_config_new());
@@ -193,6 +212,7 @@ impl Db {
             extern "C" fn no(_: Ptr) -> bool { false }
             let sched = Handle(realm_scheduler_new(std::ptr::null_mut(), None, notify, yes, same, no));
             realm_config_set_scheduler(cfg.0, sched.0);
+            setup(cfg.0);
             // No schema set -> opens with whatever schema the file has.
             let realm = handle(realm_open(cfg.0)).map_err(|e| {
                 if e.to_lowercase().contains("format") || e.to_lowercase().contains("version") {
@@ -201,18 +221,56 @@ impl Db {
                     format!("Failed to open realm: {e}")
                 }
             })?;
-            let class = class_key(realm.0, "Skin")?;
-            let prop = |name: &str| prop_key(realm.0, class, "Skin", name);
-            Ok(Db {
-                class,
-                id: prop("ID")?,
-                name: prop("Name")?,
-                creator: prop("Creator")?,
-                instantiation: prop("InstantiationInfo")?,
-                delete_pending: prop("DeletePending")?,
-                realm,
-            })
+            let p = realm.0;
+            std::mem::forget(realm); // ownership moves to Realm
+            Ok(Realm(p))
         }
+    }
+
+    /// Runs `f` in a write transaction: committed if it returns Ok, else rolled back.
+    pub(crate) fn write<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        check(unsafe { realm_begin_write(self.0) })?;
+        let result = f().and_then(|v| check(unsafe { realm_commit(self.0) }).map(|_| v));
+        if result.is_err() {
+            unsafe { realm_rollback(self.0) };
+        }
+        result
+    }
+}
+
+impl Drop for Realm {
+    fn drop(&mut self) {
+        unsafe {
+            realm_close(self.0);
+            realm_release(self.0);
+        }
+    }
+}
+
+pub struct Db {
+    realm: Realm,
+    class: u32,
+    id: i64,
+    name: i64,
+    creator: i64,
+    instantiation: i64,
+    delete_pending: i64,
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Db, String> {
+        let realm = Realm::open(path)?;
+        let class = class_key(realm.0, "Skin")?;
+        let prop = |name: &str| prop_key(realm.0, class, "Skin", name);
+        Ok(Db {
+            class,
+            id: prop("ID")?,
+            name: prop("Name")?,
+            creator: prop("Creator")?,
+            instantiation: prop("InstantiationInfo")?,
+            delete_pending: prop("DeletePending")?,
+            realm,
+        })
     }
 
     /// User skins (Protected = built-ins like Argon/Triangles, never touched), sorted by name.
@@ -396,14 +454,8 @@ impl Db {
     }
 }
 
-impl Drop for Db {
-    fn drop(&mut self) {
-        unsafe { realm_close(self.realm.0) };
-    }
-}
-
 /// Canonical 8-4-4-4-12 lowercase hex, bytes in storage order (same as Realm JS's UUID.toString()).
-fn uuid_string(b: &[u8; 16]) -> String {
+pub(crate) fn uuid_string(b: &[u8; 16]) -> String {
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
     format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
